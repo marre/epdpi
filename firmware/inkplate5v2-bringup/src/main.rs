@@ -1,14 +1,8 @@
 //! Minimal classic-ESP32 Inkplate 5 Gen 2 board bring-up firmware.
 //!
-//! The default image ONLY reads PCAL6416A registers and is non-driving with
-//! respect to the panel. It links the real epdpi-esp board support, but does
-//! not configure direct EPD control pins or I2S unless built explicitly with
-//! `--features low-voltage-prep`.
-//!
-//! Even the opt-in low-voltage build DOES NOT request display HV: the
-//! Inkplate5v2Bus::set_power(true) interlock is unchanged. It creates an
-//! I2S1 transmitter but never sends a byte or starts the peripheral.
-//!
+//! The default image reads PCAL6416A registers. The opt-in low-voltage
+//! modes exercise preparation and shutdown with panel bias off.
+//! The separate bias mode requires a fresh serial command and never scans.
 //! Do not flash ANY experimental firmware until the board's full-flash
 //! backup and ROM recovery procedure have been independently verified.
 
@@ -24,19 +18,22 @@ use esp_hal::{
     time::{Duration, Instant},
 };
 
-#[cfg(feature = "low-voltage-prep")]
+#[cfg(any(feature = "low-voltage-prep", feature = "pmic-bias-check"))]
 use epdpi_esp::inkplate5v2_bus::{Inkplate5v2Bus, Inkplate5v2DirectPins, Inkplate5v2Tx};
-#[cfg(any(feature = "low-voltage-prep", feature = "pmic-standby-check", feature = "pmic-logic-check"))]
+#[cfg(any(feature = "low-voltage-prep", feature = "pmic-standby-check", feature = "pmic-logic-check", feature = "pmic-bias-check"))]
 use epdpi_esp::inkplate5v2_power::PmicSnapshot;
 
 #[cfg(any(
     all(feature = "low-voltage-prep", feature = "pmic-standby-check"),
     all(feature = "low-voltage-prep", feature = "pmic-logic-check"),
     all(feature = "pmic-standby-check", feature = "pmic-logic-check"),
+    all(feature = "pmic-bias-check", any(
+        feature = "low-voltage-prep", feature = "pmic-standby-check", feature = "pmic-logic-check",
+    )),
 ))]
 compile_error!("Select exactly one bring-up mode.");
 
-#[cfg(feature = "low-voltage-prep")]
+#[cfg(any(feature = "low-voltage-prep", feature = "pmic-bias-check"))]
 use esp_hal::{
     dma::{DmaTxBuf},
     dma_buffers,
@@ -62,7 +59,7 @@ fn log_snapshot(snapshot: ExpanderSnapshot) {
     esp_println::println!("PGOOD is a logic reading, NOT a physical rail-voltage measurement.");
 }
 
-#[cfg(any(feature = "low-voltage-prep", feature = "pmic-standby-check", feature = "pmic-logic-check"))]
+#[cfg(any(feature = "low-voltage-prep", feature = "pmic-standby-check", feature = "pmic-logic-check", feature = "pmic-bias-check"))]
 fn halt() -> ! {
     loop { core::hint::spin_loop(); }
 }
@@ -81,7 +78,7 @@ fn check_transition(initial: ExpanderSnapshot, actual: ExpanderSnapshot, release
         && actual.input_port1 & 1 == u8::from(!released)
 }
 
-#[cfg(any(feature = "low-voltage-prep", feature = "pmic-standby-check", feature = "pmic-logic-check"))]
+#[cfg(any(feature = "low-voltage-prep", feature = "pmic-standby-check", feature = "pmic-logic-check", feature = "pmic-bias-check"))]
 fn log_pmic(snapshot: PmicSnapshot) {
     esp_println::println!(
         "TPS65186 standby: REVID=0x{:02X} ENABLE=0x{:02X} PG=0x{:02X} VADJ=0x{:02X}",
@@ -104,13 +101,52 @@ fn wait_for_next_snapshot() {
     }
 }
 
+#[cfg(feature = "pmic-bias-check")]
+fn wait_for_bias_arm(rx: &mut esp_hal::uart::UartRx<'_, esp_hal::Blocking>) -> bool {
+    const COMMAND: &[u8] = b"ARM PANEL BIAS";
+    // A buffered command from before the prompt must never arm the test.
+    let mut byte = [0];
+    for _ in 0..128 {
+        if !rx.read_ready() {
+            break;
+        }
+        if rx.read(&mut byte).is_err() {
+            return false;
+        }
+    }
+    if rx.read_ready() {
+        return false;
+    }
+    esp_println::println!("To run one cycle, send ARM PANEL BIAS followed by Enter within 60 seconds.");
+    let started = Instant::now();
+    let mut received = 0;
+    while started.elapsed() < Duration::from_secs(60) {
+        if !rx.read_ready() {
+            core::hint::spin_loop();
+            continue;
+        }
+        if rx.read(&mut byte).is_err() {
+            return false;
+        }
+        match byte[0] {
+            b'\r' | b'\n' => return received == COMMAND.len(),
+            input if COMMAND.get(received) == Some(&input) => received += 1,
+            _ => return false,
+        }
+    }
+    false
+}
+
 #[main]
 fn main() -> ! {
     let peripherals = esp_hal::init(esp_hal::Config::default());
 
     esp_println::println!("Inkplate 5 Gen 2 / epdpi board bring-up v0.1.0");
     esp_println::println!("Target: classic ESP32 WROVER-E, ED052TC4");
+    #[cfg(not(feature = "pmic-bias-check"))]
     esp_println::println!("High-voltage and display scanning are DISABLED.");
+    #[cfg(feature = "pmic-bias-check")]
+    esp_println::println!("Display scanning DISABLED; experimental panel bias diagnostic.");
     esp_println::println!("Before flashing, verify the original full-flash backup and ROM recovery.");
 
     let i2c = match I2c::new(peripherals.I2C0, I2cConfig::default()
@@ -127,7 +163,7 @@ fn main() -> ! {
 
     // Default build: create NO display output pins, I2S, or PMIC writes.
     // The read-only first-stage diagnostic remains independently buildable.
-    #[cfg(not(any(feature = "low-voltage-prep", feature = "pmic-standby-check", feature = "pmic-logic-check")))]
+    #[cfg(not(any(feature = "low-voltage-prep", feature = "pmic-standby-check", feature = "pmic-logic-check", feature = "pmic-bias-check")))]
     {
         esp_println::println!("Mode: READ ONLY (no PCAL output/configuration register writes)");
         let mut power = power;
@@ -198,15 +234,15 @@ fn main() -> ! {
         }
     }
 
-    // Explicit experimental mode. Builds with:
-    //   cargo build --release --features low-voltage-prep --target xtensa-esp32-none-elf
-    // This configures GPIO and reads the awake PMIC while keeping HV off.
-    // DO NOT FLASH before checking the recovery instructions and original
-    // read-only snapshot on the exact physical board.
-    #[cfg(feature = "low-voltage-prep")]
+    #[cfg(any(feature = "low-voltage-prep", feature = "pmic-bias-check"))]
     {
-        esp_println::println!("Mode: EXPLICIT LOW-VOLTAGE PREPARATION");
-        esp_println::println!("No DMA transfers, waveform scans, or high-voltage requests.");
+        #[cfg(feature = "low-voltage-prep")]
+        {
+            esp_println::println!("Mode: EXPLICIT LOW-VOLTAGE PREPARATION");
+            esp_println::println!("No DMA transfers, waveform scans, or high-voltage requests.");
+        }
+        #[cfg(feature = "pmic-bias-check")]
+        esp_println::println!("Mode: ONE-SHOT PANEL BIAS CHECK; OE OFF; NO SCANNING");
 
         // First record the state as found. The power controller will refuse
         // to initialize if the existing OE/PWRUP/VCOM pins are actively HIGH.
@@ -230,6 +266,22 @@ fn main() -> ! {
             loop { core::hint::spin_loop(); }
         }
         esp_println::println!("Read-only power-entry preflight passed.");
+
+        #[cfg(feature = "pmic-bias-check")]
+        {
+            use esp_hal::uart::{Config, UartRx};
+            let mut rx = match UartRx::new(peripherals.UART0, Config::default()) {
+                Ok(rx) => rx.with_rx(peripherals.GPIO3),
+                Err(error) => {
+                    esp_println::println!("Arming UART failed: {error:?}. Halted.");
+                    halt();
+                }
+            };
+            if !wait_for_bias_arm(&mut rx) {
+                esp_println::println!("Arming cancelled. No bias request. Halted.");
+                halt();
+            }
+        }
 
         // Keep the direct control pins flexible and initially non-driving.
         // The bus arms the pins only after its own off-state checks.
@@ -259,106 +311,145 @@ fn main() -> ! {
         let tx = Inkplate5v2Tx::new(peripherals.I2S1, peripherals.DMA_I2S1, tx_buffer, pixel_pins);
         let mut bus = Inkplate5v2Bus::new(tx, power, pins);
 
-        let cycles = if cfg!(feature = "low-voltage-cycles") { 100 } else { 1 };
-        let mut baseline: Option<PmicSnapshot> = None;
-        let mut prep_min = u64::MAX;
-        let mut prep_max = 0u64;
-        let mut off_min = u64::MAX;
-        let mut off_max = 0u64;
-        esp_println::println!("Low-voltage cycle test: {cycles} cycle(s); HV locked.");
-        for cycle in 1..=cycles {
-            let started = Instant::now();
-            if let Err(error) = bus.prepare_low_voltage() {
-                esp_println::println!("Cycle {cycle}/{cycles} preparation failed: {error:?}. Halted.");
-                halt();
+        #[cfg(feature = "pmic-bias-check")]
+        {
+            let check = bus.check_panel_bias();
+            // Report only after the ramp and shutdown attempt have returned.
+            if let Some(baseline) = bus.power().idle_pmic_snapshot() {
+                esp_println::println!("Factory snapshot captured before ramp:");
+                log_pmic(baseline);
             }
-            let prep_us = started.elapsed().as_micros();
-            // Do not return early on a diagnostic mismatch before attempting
-            // shutdown. The PMIC is asleep and HV has never been requested.
-            let prepared = bus.inspect();
-            let pmic = bus.power().idle_pmic_snapshot();
-            let prepared_ok = match prepared {
-                Ok(snapshot) => {
-                    if cycle == 1 { log_snapshot(snapshot); }
-                    let ok = check_transition(initial, snapshot, false);
-                    if !ok {
-                        esp_println::println!("Cycle {cycle}/{cycles} unexpected prepared registers:");
+            match &check.ramp {
+                Ok(ready) => {
+                    esp_println::println!(
+                        "Bias-ready readbacks: ENABLE=0x{:02X} PG=0x{:02X}; captured before shutdown.",
+                        ready.enable, ready.power_good,
+                    );
+                    log_snapshot(ready.expander);
+                }
+                Err(error) => esp_println::println!("Bias check failed: {error:?}"),
+            }
+            if let Err(error) = check.shutdown {
+                esp_println::println!("Shutdown verification failed: {error:?}. Treat rail state as unknown.");
+            } else {
+                match bus.inspect() {
+                    Ok(snapshot) => {
                         log_snapshot(snapshot);
-                    }
-                    ok
-                }
-                Err(error) => {
-                    esp_println::println!("Cycle {cycle}/{cycles} prepared inspection failed: {error:?}");
-                    false
-                }
-            };
-            let pmic_ok = match pmic {
-                Some(snapshot) => {
-                    if let Some(reference) = baseline {
-                        if snapshot != reference {
-                            esp_println::println!("Cycle {cycle}/{cycles} PMIC standby configuration changed:");
-                            log_pmic(snapshot);
-                            false
-                        } else {
-                            true
+                        if check.ramp.is_ok() {
+                            esp_println::println!("PASS: one panel bias cycle; shutdown readbacks verified.");
                         }
-                    } else {
-                        baseline = Some(snapshot);
-                        log_pmic(snapshot);
-                        snapshot.enable == 0 && snapshot.power_good == 0
                     }
+                    Err(error) => esp_println::println!("Final inspection failed: {error:?}"),
                 }
-                None => {
-                    esp_println::println!("Cycle {cycle}/{cycles} missing fresh PMIC snapshot");
-                    false
-                }
-            };
-            let started = Instant::now();
-            if let Err(error) = bus.shutdown_panel() {
-                esp_println::println!("Cycle {cycle}/{cycles} shutdown failed: {error:?}. Halted.");
-                halt();
             }
-            let off_us = started.elapsed().as_micros();
-            let released_ok = match bus.inspect() {
-                Ok(snapshot) => {
-                    if cycle == 1 || cycle == cycles { log_snapshot(snapshot); }
-                    let ok = check_transition(initial, snapshot, true);
-                    if !ok {
-                        esp_println::println!("Cycle {cycle}/{cycles} unexpected released registers:");
-                        log_snapshot(snapshot);
-                    }
-                    ok
-                }
-                Err(error) => {
-                    esp_println::println!("Cycle {cycle}/{cycles} released inspection failed: {error:?}");
-                    false
-                }
-            };
-            if !prepared_ok || !pmic_ok || !released_ok {
-                esp_println::println!("FAIL: cycle {cycle}/{cycles}; no further cycles. Halted.");
-                halt();
-            }
-            prep_min = prep_min.min(prep_us);
-            prep_max = prep_max.max(prep_us);
-            off_min = off_min.min(off_us);
-            off_max = off_max.max(off_us);
-            esp_println::println!("PASS cycle {cycle}/{cycles}: prep={prep_us} us shutdown={off_us} us");
-            // Let the PMIC settle in sleep between cycles. This is a
-            // low-voltage diagnostic interval, not an HV discharge proof.
-            if cycle < cycles { Delay::new().delay_millis(100); }
+            esp_println::println!("PMIC fault evidence: {:?}", bus.power().pmic_fault_snapshot());
+            esp_println::println!("Halted; no automatic retry.");
+            halt();
         }
-        esp_println::println!("PASS: {cycles}/{cycles} low-voltage cycles; PMIC configuration unchanged; HV never enabled.");
-        esp_println::println!("Preparation min/max: {prep_min}/{prep_max} us; shutdown min/max: {off_min}/{off_max} us");
-        esp_println::println!("Panel GPIO shutdown complete; no further cycles.");
-        loop {
-            match bus.inspect() {
-                Ok(snapshot) => log_snapshot(snapshot),
-                Err(error) => {
-                    esp_println::println!("Post-prepare inspection failed: {error:?}. Halted.");
-                    loop { core::hint::spin_loop(); }
+
+        #[cfg(feature = "low-voltage-prep")]
+        {
+            let cycles = if cfg!(feature = "low-voltage-cycles") { 100 } else { 1 };
+            let mut baseline: Option<PmicSnapshot> = None;
+            let mut prep_min = u64::MAX;
+            let mut prep_max = 0u64;
+            let mut off_min = u64::MAX;
+            let mut off_max = 0u64;
+            esp_println::println!("Low-voltage cycle test: {cycles} cycle(s); HV locked.");
+            for cycle in 1..=cycles {
+                let started = Instant::now();
+                if let Err(error) = bus.prepare_low_voltage() {
+                    esp_println::println!("Cycle {cycle}/{cycles} preparation failed: {error:?}. Halted.");
+                    halt();
                 }
+                let prep_us = started.elapsed().as_micros();
+                // Do not return early on a diagnostic mismatch before attempting
+                // shutdown. The PMIC is asleep and HV has never been requested.
+                let prepared = bus.inspect();
+                let pmic = bus.power().idle_pmic_snapshot();
+                let prepared_ok = match prepared {
+                    Ok(snapshot) => {
+                        if cycle == 1 { log_snapshot(snapshot); }
+                        let ok = check_transition(initial, snapshot, false);
+                        if !ok {
+                            esp_println::println!("Cycle {cycle}/{cycles} unexpected prepared registers:");
+                            log_snapshot(snapshot);
+                        }
+                        ok
+                    }
+                    Err(error) => {
+                        esp_println::println!("Cycle {cycle}/{cycles} prepared inspection failed: {error:?}");
+                        false
+                    }
+                };
+                let pmic_ok = match pmic {
+                    Some(snapshot) => {
+                        if let Some(reference) = baseline {
+                            if snapshot != reference {
+                                esp_println::println!("Cycle {cycle}/{cycles} PMIC standby configuration changed:");
+                                log_pmic(snapshot);
+                                false
+                            } else {
+                                true
+                            }
+                        } else {
+                            baseline = Some(snapshot);
+                            log_pmic(snapshot);
+                            snapshot.enable == 0 && snapshot.power_good == 0
+                        }
+                    }
+                    None => {
+                        esp_println::println!("Cycle {cycle}/{cycles} missing fresh PMIC snapshot");
+                        false
+                    }
+                };
+                let started = Instant::now();
+                if let Err(error) = bus.shutdown_panel() {
+                    esp_println::println!("Cycle {cycle}/{cycles} shutdown failed: {error:?}. Halted.");
+                    halt();
+                }
+                let off_us = started.elapsed().as_micros();
+                let released_ok = match bus.inspect() {
+                    Ok(snapshot) => {
+                        if cycle == 1 || cycle == cycles { log_snapshot(snapshot); }
+                        let ok = check_transition(initial, snapshot, true);
+                        if !ok {
+                            esp_println::println!("Cycle {cycle}/{cycles} unexpected released registers:");
+                            log_snapshot(snapshot);
+                        }
+                        ok
+                    }
+                    Err(error) => {
+                        esp_println::println!("Cycle {cycle}/{cycles} released inspection failed: {error:?}");
+                        false
+                    }
+                };
+                if !prepared_ok || !pmic_ok || !released_ok {
+                    esp_println::println!("FAIL: cycle {cycle}/{cycles}; no further cycles. Halted.");
+                    halt();
+                }
+                prep_min = prep_min.min(prep_us);
+                prep_max = prep_max.max(prep_us);
+                off_min = off_min.min(off_us);
+                off_max = off_max.max(off_us);
+                esp_println::println!("PASS cycle {cycle}/{cycles}: prep={prep_us} us shutdown={off_us} us");
+                // Let the PMIC settle in sleep between cycles. This is a
+                // low-voltage diagnostic interval, not an HV discharge proof.
+                if cycle < cycles { Delay::new().delay_millis(100); }
             }
-            wait_for_next_snapshot();
+            esp_println::println!("PASS: {cycles}/{cycles} low-voltage cycles; PMIC configuration unchanged; HV never enabled.");
+            esp_println::println!("Preparation min/max: {prep_min}/{prep_max} us; shutdown min/max: {off_min}/{off_max} us");
+            esp_println::println!("Panel GPIO shutdown complete; no further cycles.");
+            loop {
+                match bus.inspect() {
+                    Ok(snapshot) => log_snapshot(snapshot),
+                    Err(error) => {
+                        esp_println::println!("Post-prepare inspection failed: {error:?}. Halted.");
+                        loop { core::hint::spin_loop(); }
+                    }
+                }
+                wait_for_next_snapshot();
+            }
         }
     }
 }

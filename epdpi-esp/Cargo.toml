@@ -33,6 +33,8 @@ default = ["blocking"]
 # Blocking `embedded-hal` API, forwarded to `epdpi`. Turn off with `default-features = false`
 # for the async API.
 blocking = ["epdpi/blocking"]
+# Explicitly opt in to the blocking, non-scanning board power diagnostic.
+inkplate-bias-diagnostic = ["blocking"]
 defmt = ["dep:defmt", "epdpi/defmt"]
 # Classic ESP32 I2S1 8-bit parallel DMA transmitter.
 esp32 = ["dep:esp-hal", "esp-hal/esp32"]

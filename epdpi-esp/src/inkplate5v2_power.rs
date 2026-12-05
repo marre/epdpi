@@ -203,6 +203,14 @@ pub struct PartialPowerEvidence {
     pub expander: Option<ExpanderSnapshot>,
 }
 
+/// Digital readbacks captured with the panel bias running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PanelBiasSnapshot {
+    pub enable: u8,
+    pub power_good: u8,
+    pub expander: ExpanderSnapshot,
+}
+
 /// A power sequencing or I2C failure.
 #[derive(Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -777,15 +785,27 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
         if self.state != PowerState::LogicReady {
             return Err(PowerError::InvalidState(self.state));
         }
-        self.state = PowerState::Faulted;
-        let result = self.enable_sequence().await;
-        if let Err(error) = &result {
-            self.capture_partial_power(error).await;
+        let result = self.ramp_after_logic(true).await;
+        if result.is_err() && self.state == PowerState::Faulted {
             let _ = self.shutdown_sequence().await;
-            return result;
         }
-        self.state = PowerState::On;
-        Ok(())
+        result.map(|_| ())
+    }
+
+    pub(crate) async fn ramp_after_logic(
+        &mut self,
+        output_enabled: bool,
+    ) -> Result<PanelBiasSnapshot, PowerError<I2C::Error>> {
+        if self.state != PowerState::LogicReady {
+            return Err(PowerError::InvalidState(self.state));
+        }
+        self.state = PowerState::Faulted;
+        let result = self.enable_sequence(output_enabled).await;
+        match &result {
+            Ok(_) => self.state = PowerState::On,
+            Err(error) => self.capture_partial_power(error).await,
+        }
+        result
     }
 
     async fn capture_partial_power(&mut self, error: &PowerError<I2C::Error>) {
@@ -1000,7 +1020,10 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
         Ok(snapshot)
     }
 
-    async fn enable_sequence(&mut self) -> Result<(), PowerError<I2C::Error>> {
+    async fn enable_sequence(
+        &mut self,
+        output_enabled: bool,
+    ) -> Result<PanelBiasSnapshot, PowerError<I2C::Error>> {
         self.verify_logic_ready(true).await?;
         self.expander_levels(GMOD | SPV, GMOD | SPV).await?;
         let started = self.delay.now_us();
@@ -1068,9 +1091,17 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
                         return Err(PowerError::PowerGoodLost(pg));
                     }
                     self.verify_no_pmic_fault().await?;
-                    self.expander_levels(OE, OE).await?;
-                    self.verify_live_rails_inner().await?;
-                    return Ok(());
+                    if !self.before_deadline(started, STARTUP_TIMEOUT_MS) {
+                        return Err(PowerError::PowerGoodTimeout(pg));
+                    }
+                    if output_enabled {
+                        self.expander_levels(OE, OE).await?;
+                    }
+                    let ready = self.verify_live_rails_inner(output_enabled).await?;
+                    if !self.before_deadline(started, STARTUP_TIMEOUT_MS) {
+                        return Err(PowerError::PowerGoodTimeout(ready.power_good));
+                    }
+                    return Ok(ready);
                 }
             }
             self.delay.delay_ms(1).await;
@@ -1089,15 +1120,18 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
         if self.state != PowerState::On {
             return Err(PowerError::InvalidState(self.state));
         }
-        let result = self.verify_live_rails_inner().await;
+        let result = self.verify_live_rails_inner(true).await;
         if let Err(error) = &result {
             self.state = PowerState::Faulted;
             self.capture_partial_power(error).await;
         }
-        result
+        result.map(|_| ())
     }
 
-    async fn verify_live_rails_inner(&mut self) -> Result<(), PowerError<I2C::Error>> {
+    async fn verify_live_rails_inner(
+        &mut self,
+        output_enabled: bool,
+    ) -> Result<PanelBiasSnapshot, PowerError<I2C::Error>> {
         let status = self.read(PMIC_ADDR, PMIC_PWRGOOD).await?;
         if status != PGOOD_ALL_RAILS {
             return Err(PowerError::PowerGoodLost(status));
@@ -1111,16 +1145,16 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
             return Err(PowerError::EnableReadbackMismatch(enable));
         }
         self.verify_no_pmic_fault().await?;
-        let active = ALL_CONTROL;
-        if snapshot.direction_port0 & active != 0
+        let expected = if output_enabled { ALL_CONTROL } else { ALL_CONTROL & !OE };
+        if snapshot.direction_port0 & ALL_CONTROL != 0
             || snapshot.direction_port0 & PWR_GOOD_PIN == 0
-            || snapshot.output_port0 & active != active
-            || snapshot.input_port0 & active != active
+            || snapshot.output_port0 & ALL_CONTROL != expected
+            || snapshot.input_port0 & ALL_CONTROL != expected
             || !snapshot.clock_enabled()
         {
             return Err(PowerError::PanelControlLost);
         }
-        Ok(())
+        Ok(PanelBiasSnapshot { enable, power_good: status, expander: snapshot })
     }
 
     /// Suppress panel output before changing direct scan GPIOs.

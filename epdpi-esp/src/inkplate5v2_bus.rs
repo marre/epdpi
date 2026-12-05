@@ -238,6 +238,14 @@ pub enum Inkplate5v2BusError<I2C, GPIO, DMA> {
 pub type Inkplate5v2Result<I2cError, PinError, DmaError> =
     Result<(), Inkplate5v2BusError<I2cError, PinError, DmaError>>;
 
+/// Ramp result and shutdown result are kept even when both operations fail.
+#[cfg(feature = "inkplate-bias-diagnostic")]
+pub struct PanelBiasCheck<I2cError, PinError, DmaError> {
+    pub ramp: Result<crate::inkplate5v2_power::PanelBiasSnapshot,
+                     Inkplate5v2BusError<I2cError, PinError, DmaError>>,
+    pub shutdown: Inkplate5v2Result<I2cError, PinError, DmaError>,
+}
+
 /// Shared state machine for the board. Does not silently initialize or
 /// energize the panel in its constructor.
 pub struct Inkplate5v2Bus<TX, I2C, DELAY, P> {
@@ -352,7 +360,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             return Err(Inkplate5v2BusError::Faulted);
         }
         self.faulted = true;
-        let result = self.prepare_sequence().await;
+        let result = self.prepare_sequence(true).await;
         if result.is_ok() {
             self.faulted = false;
         } else if self.pads_release_pending {
@@ -363,6 +371,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
 
     async fn prepare_sequence(
         &mut self,
+        route_i2s: bool,
     ) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
         // Fail closed before driving any direct panel pins. On a repeat
         // cycle, verify the released GPIO configuration and rearm only
@@ -387,10 +396,45 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                 _ => Inkplate5v2BusError::Faulted,
             })?;
         }
-        self.tx.arm_pins().map_err(Inkplate5v2BusError::Dma)?;
+        if route_i2s {
+            self.tx.arm_pins().map_err(Inkplate5v2BusError::Dma)?;
+        } else {
+            // Drive CL/data low as plain GPIO. Keep them disconnected from I2S.
+            self.tx.quiesce_pins().map_err(Inkplate5v2BusError::Dma)?;
+        }
         self.power.configure_clock_gate().await.map_err(Inkplate5v2BusError::Power)?;
         self.io_released = false;
         Ok(())
+    }
+
+    /// Run one supervised bias check and immediately request shutdown.
+    ///
+    /// The caller must obtain explicit operator arming first. This operation
+    /// keeps OE low, clocks no data and never exposes a powered bus to callers.
+    /// A failed shutdown is indeterminate and requires board-level recovery.
+    #[cfg(feature = "inkplate-bias-diagnostic")]
+    pub async fn check_panel_bias(&mut self) -> PanelBiasCheck<I2C::Error, P::Error, TX::Error> {
+        if self.faulted {
+            return PanelBiasCheck {
+                ramp: Err(Inkplate5v2BusError::Faulted),
+                shutdown: Err(Inkplate5v2BusError::Faulted),
+            };
+        }
+        let ramp = self.check_panel_bias_ramp().await;
+        let shutdown = self.shutdown_panel().await;
+        self.faulted = true;
+        PanelBiasCheck { ramp, shutdown }
+    }
+
+    #[cfg(feature = "inkplate-bias-diagnostic")]
+    async fn check_panel_bias_ramp(
+        &mut self,
+    ) -> Result<crate::inkplate5v2_power::PanelBiasSnapshot,
+                Inkplate5v2BusError<I2C::Error, P::Error, TX::Error>> {
+        self.prepare_sequence(false).await?;
+        self.power.enable_logic_supply().await.map_err(Inkplate5v2BusError::Power)?;
+        self.pins.sph.set_high().map_err(Inkplate5v2BusError::Gpio)?;
+        self.power.ramp_after_logic(false).await.map_err(Inkplate5v2BusError::Power)
     }
 
     /// Shut down prepared panel GPIOs and request PMIC off. This is also
@@ -1034,6 +1078,54 @@ mod tests {
         assert_eq!(i2c.regs0[7] & 0x01, 0);
     }
     run_both!(hardware_refresh_is_locked_even_after_preparation, hardware_refresh_is_locked_even_after_preparation_body);
+
+    #[cfg(feature = "inkplate-bias-diagnostic")]
+    #[test]
+    fn bias_check_keeps_oe_and_i2s_off_and_releases_pins() {
+        let mut bus = bus();
+        let check = bus.check_panel_bias();
+        let ready = check.ramp.unwrap();
+        assert_eq!(ready.power_good, 0xfa);
+        assert!(ready.expander.pgood_pin_high());
+        assert_eq!(ready.expander.output_port0 & 1, 0);
+        check.shutdown.unwrap();
+
+        let released = bus.inspect().unwrap();
+        assert!(!released.pgood_pin_high());
+        assert!(!released.clock_enabled());
+        assert_eq!(bus.tx.transmissions, 0);
+        assert_eq!(bus.tx.preparations, 0);
+        assert!(bus.tx.released);
+        assert!(matches!(bus.set_power(true), Err(Inkplate5v2BusError::HardwareNotValidated)));
+        assert!(matches!(bus.check_panel_bias().ramp, Err(Inkplate5v2BusError::Faulted)));
+
+        let (_, power, _) = bus.release();
+        let (i2c, _) = power.release();
+        let control_writes = i2c.writes.iter()
+            .filter(|&&(address, register, _)| (address, register) == (0x20, 2));
+        for &(_, _, value) in control_writes {
+            assert_eq!(value & 1, 0, "OE must remain inactive");
+        }
+    }
+
+    #[cfg(feature = "inkplate-bias-diagnostic")]
+    #[test]
+    fn bias_timeout_requests_shutdown_without_retry() {
+        let i2c = FakeI2c::fresh();
+        i2c.rails_ready.set(false);
+        let mut bus = bus_with_i2c(i2c);
+        let check = bus.check_panel_bias();
+        assert!(matches!(
+            check.ramp,
+            Err(Inkplate5v2BusError::Power(PowerError::PowerGoodTimeout(0)))
+        ));
+        assert!(bus.tx.released);
+        assert!(matches!(bus.check_panel_bias().ramp, Err(Inkplate5v2BusError::Faulted)));
+        let (_, power, _) = bus.release();
+        let (i2c, _) = power.release();
+        assert_eq!(i2c.regs0[2] & 0x3f, 0);
+        assert_eq!(i2c.pmic_enable, 0);
+    }
 
     // Exercise the internal sequencing helper in isolation, with a fake DMA
     // sink and GPIO recorder. This does NOT bypass the public HV lock.

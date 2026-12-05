@@ -14,19 +14,17 @@ Experimental classic ESP32 WROVER-E (Inkplate 5V2 / ED052TC4) firmware linking
 | `low-voltage-prep` | Same command with `--features low-voltage-prep` | Performs one preparation/shutdown cycle, including read-only PMIC standby inspection, with HV disabled |
 | `low-voltage-cycles` | Same command with `--features low-voltage-cycles` | Runs 100 preparation/shutdown cycles on one bus instance, then stays in the released state |
 | `pmic-standby-check` | Same command with `--features pmic-standby-check` | Tests volatile PMIC sequencing writes while awake with all rails disabled; no display GPIO or DMA |
+| `pmic-logic-check` | Same command with `--features pmic-logic-check` | Switches on the logic supply for one cycle with display bias off |
+| `pmic-bias-check` | Same command with `--features pmic-bias-check` | Experimental one-shot panel bias cycle armed over serial; OE stays low and no scanning runs |
 
 This is intentionally a separate workspace from the independent
 `firmware/inkplate5v2-diagnostic`. The first-stage diagnostic does not
 link any display library and should remain the safest first firmware test.
 
-In all these firmware modes, **panel HV is never requested**:
-`Inkplate5v2Bus::set_power(true)` still rejects requests with
-`HardwareNotValidated`. I2S DMA is constructed only in the opt-in mode;
-it sends no display rows. The opt-in builds **do** modify hardware pins and wake the PMIC, but do not
-write its register configuration in the low-voltage modes. The PMIC standby
-check explicitly writes only volatile sequencer registers. The logic-only
-check additionally enables and disables the logic supply (ENABLE=20/00). These are not
-substitutes for read-only diagnostics.
+The read-only and low-voltage modes leave panel bias off.
+`Inkplate5v2Bus::set_power(true)` continues to return `HardwareNotValidated`.
+The standby check writes volatile sequencer registers and the logic-only
+check exercises ENABLE=20/00. The separate bias build is described below.
 
 The UART is the board's CH340C serial bridge. A 5-second snapshot shows
 PCAL input/output levels and configurations, including P0.7 PGOOD and
@@ -41,7 +39,7 @@ before changing direct GPIO. A failed setup halts rather than retrying. On a dir
 configured expander, the opt-in modes attempt shutdown-only containment
 before halting. The default image remains strictly read-only.
 
-**Unresolved before activating display high voltage:** the HAL's I2S
+**Unresolved before scanning:** the HAL's I2S
 `send()` start code still has unbounded waits, I2C can stall, and arbitrary
 cancellation/reset cannot guarantee cleanup. GPIO high-Z shutdown is
 implemented but its electrical behavior remains unmeasured. See the
@@ -93,6 +91,37 @@ Expected captured logic-ready INPUT0=08, OUTPUT0=C8, DIR0=C0, gate off.
 Final snapshots should match the earlier released state. Any failure halts;
 do not repeatedly reset on error. This verifies digital readback only.
 
+## Experimental one-shot panel bias check
+
+The bias build is awaiting hardware validation. Start with an unarmed
+boot and let its 60-second serial arming window expire. It should report
+`Arming cancelled. No bias request. Halted.`. For a supervised powered
+attempt, use a serial terminal at 115200 baud and, after the prompt,
+send the exact line `ARM PANEL BIAS` followed by Enter. A different line,
+a receive error or a timeout leaves the check unarmed. There is one attempt
+per boot and no automatic restart.
+
+After arming, the firmware holds CL and data low as GPIO with I2S disconnected.
+It brings up the logic supply first, applies the powered idle levels, and
+then requests the existing PMIC rail and VCOM sequence. OE stays low.
+PG register, physical PWR_GOOD, ENABLE, control pins and fault bits must
+agree within the software ramp deadline (500 ms from the PWRUP request).
+Shutdown starts immediately after verification or error and uses the
+existing bounded polls and settling waits. The firmware prints ramp
+readbacks and shutdown status after the attempt.
+
+Expect `Bias-ready readbacks` with `PG=0xFA` and physical PWR_GOOD high,
+then released pin readbacks with PWR_GOOD low and the clock gate off.
+Only a verified shutdown can produce `PASS: one panel bias cycle`.
+A failure can leave the rail state unknown. Capture the complete serial
+log and remove board power if shutdown is uncertain. An ESP32 reset
+alone may leave the external GPIO expander and PMIC powered.
+
+This experiment observes digital state. Actual rail ordering, voltage,
+discharge and fault cleanup during loss of I2C or CPU execution remain
+unverified. Consult the [PMIC hardening notes](../../docs/inkplate5v2-pmic-hardening.md)
+before arming an energized run.
+
 ## Design notes
 
 - Chip: classic ESP32, not ESP32-S3.
@@ -103,7 +132,7 @@ do not repeatedly reset on error. This verifies digital readback only.
   GPIO4, 5, 18, 19, 23, 25, 26, 27.
 - DMA capacity: 336 bytes per row (320 source data + 16 padding clocks).
 - Existing `esp-hal` I2S driver is retained; no DMA rewrite.
-- Initial read-only, one-cycle, 100/100 repeated low-voltage and PMIC standby sequencer tests passed on the maintainer's physical board (reported 2026-11-25). No electrical measurements or HV tests have been performed. See the [hardware log](../../docs/inkplate5v2-hardware-validation.md).
+- The maintainer's board passed the read-only, PMIC standby, PMIC logic-supply and repeated low-voltage tests. See the [hardware log](../../docs/inkplate5v2-hardware-validation.md).
 
 For the stages after low-voltage integration see the
 [implementation plan](../../docs/inkplate5v2-implementation-plan.md).

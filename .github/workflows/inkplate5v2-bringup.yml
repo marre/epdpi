@@ -1,4 +1,4 @@
-name: Inkplate 5 Gen 2 (HV-locked board firmware)
+name: Inkplate 5 Gen 2 (board diagnostics)
 
 on:
   push:
@@ -6,6 +6,7 @@ on:
       - 'integration/**'
     paths:
       - 'firmware/inkplate5v2-bringup/**'
+      - 'epdpi-esp/Cargo.toml'
       - 'epdpi-esp/src/inkplate5v2_*.rs'
       - 'epdpi-esp/src/i2s_parallel/**'
       - 'epdpi-esp/src/i2s_parallel.rs'
@@ -13,6 +14,7 @@ on:
   pull_request:
     paths:
       - 'firmware/inkplate5v2-bringup/**'
+      - 'epdpi-esp/Cargo.toml'
       - 'epdpi-esp/src/inkplate5v2_*.rs'
       - 'epdpi-esp/src/i2s_parallel/**'
       - 'epdpi-esp/src/i2s_parallel.rs'
@@ -24,7 +26,7 @@ permissions:
 
 jobs:
   firmware:
-    name: Build classic ESP32 HV-locked bring-up
+    name: Build classic ESP32 bring-up diagnostics
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -55,6 +57,11 @@ jobs:
       - name: Check PMIC logic-only diagnostic
         working-directory: firmware/inkplate5v2-bringup
         run: cargo build --release --features pmic-logic-check --target xtensa-esp32-none-elf -Zbuild-std=core,alloc
+      - name: Test one-shot bias diagnostic with simulated hardware
+        run: cargo +stable test -p epdpi-esp --features inkplate-bias-diagnostic
+      - name: Build opt-in one-shot bias diagnostic
+        working-directory: firmware/inkplate5v2-bringup
+        run: cargo build --release --features pmic-bias-check --target xtensa-esp32-none-elf -Zbuild-std=core,alloc
       - name: Check ordinary read-only image still builds
         working-directory: firmware/inkplate5v2-diagnostic
         run: cargo build --release --target xtensa-esp32-none-elf -Zbuild-std=core,alloc

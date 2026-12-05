@@ -6,10 +6,8 @@ rust-version = "1.88"
 publish = false
 description = "Staged, high-voltage-locked Inkplate 5 Gen 2 ESP32 bring-up firmware"
 
-# An independent workspace, like the first-stage diagnostic. The default
-# firmware performs read-only register inspection; the opt-in feature may
-# modify low-voltage GPIO and PMIC sequencing registers, but never enables
-# e-paper high voltage or sends display scanlines.
+# An independent workspace, like the first-stage diagnostic.
+# The separate bias diagnostic requires an explicit serial command on every boot.
 [workspace]
 
 [features]
@@ -18,6 +16,7 @@ low-voltage-prep = []
 low-voltage-cycles = ["low-voltage-prep"]
 pmic-standby-check = []
 pmic-logic-check = []
+pmic-bias-check = ["epdpi-esp/inkplate-bias-diagnostic"]
 
 [dependencies]
 epdpi-esp = { path = "../../epdpi-esp", default-features = false, features = ["blocking", "esp32"] }

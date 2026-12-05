@@ -129,6 +129,26 @@ logic supply. Low-voltage SPH is now low. New physical tests are pending;
 the earlier 100-cycle result applies to the previous SPH-high preparation.
 See PMIC hardening notes for issue #297 and outstanding analogue constraints.
 
-Next physical gate: `pmic-logic-check` (not yet tested). One cycle per boot,
-clock gate off, no direct GPIO/I2S, ENABLE=20 only, PG=00, shutdown and
-factory snapshot verification. The public HV interlock remains unchanged.
+## Logic supply and repeated preparation, 2026-12-06
+
+The maintainer reported two more runs on the same board using the
+`7549047` build instructions:
+
+- `pmic-logic-check` passed. The captured logic-only state was ENABLE=20,
+  PG=00, PCAL INPUT0=08 / OUTPUT0=C8 / DIR0=C0, PWR_GOOD low and the clock
+  gate off. Shutdown returned ENABLE=00 and PG=00; factory VCOM remained
+  configured at -2520 mV and the factory sequencer returned to E4/55 and
+  1E/E0. The whole diagnostic took 700982 us.
+- The second `low-voltage-cycles` run passed 100/100 with the current
+  SPH-low preparation. Preparation took 31192–35533 us and shutdown
+  15444–15737 us. The PMIC snapshot remained unchanged.
+
+Both runs ended with stable released snapshots: PCAL INPUT0=00 /
+OUTPUT0=C0 / DIR0=C7 and OUTPUT1=FE / DIR1=FE. PWR_GOOD remained low
+and the clock gate was off. These are digital observations on one board.
+Rail voltages, analogue discharge and the physical clock waveform remain
+unmeasured.
+
+The next diagnostic build is `pmic-bias-check`, which requires a separate
+serial command and performs one powered cycle with no scan. Physical
+validation of that build remains pending.

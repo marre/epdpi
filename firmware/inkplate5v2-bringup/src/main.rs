@@ -267,8 +267,9 @@ fn main() -> ! {
         }
         esp_println::println!("Read-only power-entry preflight passed.");
 
+        // Keep UART0 owned through shutdown and the final serial report.
         #[cfg(feature = "pmic-bias-check")]
-        {
+        let _arming_uart = {
             use esp_hal::uart::{Config, UartRx};
             let mut rx = match UartRx::new(peripherals.UART0, Config::default()) {
                 Ok(rx) => rx.with_rx(peripherals.GPIO3),
@@ -281,7 +282,8 @@ fn main() -> ! {
                 esp_println::println!("Arming cancelled. No bias request. Halted.");
                 halt();
             }
-        }
+            rx
+        };
 
         // Keep the direct control pins flexible and initially non-driving.
         // The bus arms the pins only after its own off-state checks.

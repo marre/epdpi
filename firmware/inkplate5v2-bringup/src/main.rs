@@ -141,6 +141,19 @@ fn wait_for_bias_arm(rx: &mut esp_hal::uart::UartRx<'_, esp_hal::Blocking>) -> b
 fn main() -> ! {
     let peripherals = esp_hal::init(esp_hal::Config::default());
 
+    // Configure UART0 before logging so it cannot reset a pending snapshot.
+    #[cfg(feature = "pmic-bias-check")]
+    let mut arming_uart = {
+        use esp_hal::uart::{Config, UartRx};
+        match UartRx::new(peripherals.UART0, Config::default()) {
+            Ok(rx) => rx.with_rx(peripherals.GPIO3),
+            Err(error) => {
+                esp_println::println!("Arming UART failed: {error:?}. Halted.");
+                halt();
+            }
+        }
+    };
+
     esp_println::println!("Inkplate 5 Gen 2 / epdpi board bring-up v0.1.0");
     esp_println::println!("Target: classic ESP32 WROVER-E, ED052TC4");
     #[cfg(not(feature = "pmic-bias-check"))]
@@ -267,23 +280,11 @@ fn main() -> ! {
         }
         esp_println::println!("Read-only power-entry preflight passed.");
 
-        // Keep UART0 owned through shutdown and the final serial report.
         #[cfg(feature = "pmic-bias-check")]
-        let _arming_uart = {
-            use esp_hal::uart::{Config, UartRx};
-            let mut rx = match UartRx::new(peripherals.UART0, Config::default()) {
-                Ok(rx) => rx.with_rx(peripherals.GPIO3),
-                Err(error) => {
-                    esp_println::println!("Arming UART failed: {error:?}. Halted.");
-                    halt();
-                }
-            };
-            if !wait_for_bias_arm(&mut rx) {
-                esp_println::println!("Arming cancelled. No bias request. Halted.");
-                halt();
-            }
-            rx
-        };
+        if !wait_for_bias_arm(&mut arming_uart) {
+            esp_println::println!("Arming cancelled. No bias request. Halted.");
+            halt();
+        }
 
         // Keep the direct control pins flexible and initially non-driving.
         // The bus arms the pins only after its own off-state checks.
@@ -339,6 +340,8 @@ fn main() -> ! {
                         log_snapshot(snapshot);
                         if check.ramp.is_ok() {
                             esp_println::println!("PASS: one panel bias cycle; shutdown readbacks verified.");
+                        } else {
+                            esp_println::println!("Shutdown readbacks verified after failed ramp.");
                         }
                     }
                     Err(error) => esp_println::println!("Final inspection failed: {error:?}"),

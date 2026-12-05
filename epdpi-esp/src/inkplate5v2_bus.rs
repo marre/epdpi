@@ -421,7 +421,11 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             };
         }
         let ramp = self.check_panel_bias_ramp().await;
-        let shutdown = self.shutdown_panel().await;
+        let shutdown = if self.power.state() == PowerState::Uninitialized {
+            Ok(())
+        } else {
+            self.shutdown_inner(false, true).await
+        };
         self.faulted = true;
         PanelBiasCheck { ramp, shutdown }
     }
@@ -472,6 +476,15 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         &mut self,
         emergency: bool,
     ) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
+        self.shutdown_inner(emergency, false).await
+    }
+
+    async fn shutdown_inner(
+        &mut self,
+        emergency: bool,
+        #[cfg_attr(not(feature = "inkplate-bias-diagnostic"), allow(unused_variables))]
+        bias_check: bool,
+    ) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
         let previously_faulted = self.faulted;
         self.faulted = true;
         if self.io_released {
@@ -486,6 +499,13 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         let gate = self.power.quiesce_panel().await;
         let low = self.quiesce_direct_pads();
         // Even an OE or direct GPIO failure must not skip PMIC shutdown.
+        #[cfg(feature = "inkplate-bias-diagnostic")]
+        let off = if bias_check {
+            self.power.disable_after_bias_check().await
+        } else {
+            self.power.disable().await
+        };
+        #[cfg(not(feature = "inkplate-bias-diagnostic"))]
         let off = self.power.disable().await;
         // Always remove direct pad drive, even if PMIC status is uncertain.
         // Keep expander OE/GMOD/SPV driven low on uncertain rail shutdown.
@@ -1119,7 +1139,14 @@ mod tests {
             check.ramp,
             Err(Inkplate5v2BusError::Power(PowerError::PowerGoodTimeout(0)))
         ));
+        check.shutdown.unwrap();
         assert!(bus.tx.released);
+        let released = bus.inspect().unwrap();
+        assert!(!released.clock_enabled());
+        assert!(!released.pgood_pin_high());
+        let evidence = bus.power().pmic_fault_snapshot().ramp.unwrap();
+        assert_eq!(evidence.last_pg, Some(0));
+        assert_eq!(evidence.first_all_good_us, None);
         assert!(matches!(bus.check_panel_bias().ramp, Err(Inkplate5v2BusError::Faulted)));
         let (_, power, _) = bus.release();
         let (i2c, _) = power.release();

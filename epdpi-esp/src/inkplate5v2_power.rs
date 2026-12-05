@@ -193,6 +193,28 @@ pub struct PmicFaultSnapshot {
     /// First terminal PG=0xA0 observation, captured before shutdown/sleep.
     /// A signature reported in upstream issue #297, not a root-cause diagnosis.
     pub partial_power: Option<PartialPowerEvidence>,
+    pub ramp: Option<RampEvidence>,
+}
+
+/// Last ramp stage reached before the driver started shutdown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RampStage {
+    VerifyLogic,
+    WaitForPowerGood,
+    CheckPhysicalPowerGood,
+    SettleRails,
+    CheckVcom,
+    VerifyBias,
+}
+
+/// Readbacks collected during the ramp, without extra I2C traffic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RampEvidence {
+    pub stage: RampStage,
+    pub elapsed_us: u64,
+    pub first_all_good_us: Option<u64>,
+    pub last_pg: Option<u8>,
+    pub last_pgood_pin: Option<bool>,
 }
 
 /// Best-effort register evidence. None means the read failed.
@@ -800,7 +822,17 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
             return Err(PowerError::InvalidState(self.state));
         }
         self.state = PowerState::Faulted;
-        let result = self.enable_sequence(output_enabled).await;
+        let started = self.delay.now_us();
+        let mut evidence = RampEvidence {
+            stage: RampStage::VerifyLogic,
+            elapsed_us: 0,
+            first_all_good_us: None,
+            last_pg: None,
+            last_pgood_pin: None,
+        };
+        let result = self.enable_sequence(output_enabled, &mut evidence).await;
+        evidence.elapsed_us = self.delay.now_us().saturating_sub(started);
+        self.fault_snapshot.ramp = Some(evidence);
         match &result {
             Ok(_) => self.state = PowerState::On,
             Err(error) => self.capture_partial_power(error).await,
@@ -1023,14 +1055,20 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
     async fn enable_sequence(
         &mut self,
         output_enabled: bool,
+        evidence: &mut RampEvidence,
     ) -> Result<PanelBiasSnapshot, PowerError<I2C::Error>> {
         self.verify_logic_ready(true).await?;
         self.expander_levels(GMOD | SPV, GMOD | SPV).await?;
         let started = self.delay.now_us();
+        evidence.stage = RampStage::WaitForPowerGood;
         self.expander_levels(PWRUP, PWRUP).await?;
         let mut last = 0;
         while self.before_deadline(started, STARTUP_TIMEOUT_MS) {
             last = self.read(PMIC_ADDR, PMIC_PWRGOOD).await?;
+            evidence.last_pg = Some(last);
+            if last == PGOOD_ALL_RAILS && evidence.first_all_good_us.is_none() {
+                evidence.first_all_good_us = Some(self.delay.now_us().saturating_sub(started));
+            }
             if !self.before_deadline(started, STARTUP_TIMEOUT_MS) {
                 return Err(PowerError::PowerGoodTimeout(last));
             }
@@ -1038,7 +1076,9 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
                 // Both independent indicators must agree; allow the PCAL
                 // input to settle until the bounded startup deadline rather
                 // than faulting on a transient disagreement.
+                evidence.stage = RampStage::CheckPhysicalPowerGood;
                 let snapshot = self.inspect_expander().await?;
+                evidence.last_pgood_pin = Some(snapshot.pgood_pin_high());
                 if !self.before_deadline(started, STARTUP_TIMEOUT_MS) {
                     return Err(PowerError::PowerGoodTimeout(last));
                 }
@@ -1052,17 +1092,20 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
                     {
                         return Err(PowerError::PanelControlLost);
                     }
+                    evidence.stage = RampStage::SettleRails;
                     // Allow settling after the last rail reports ready.
                     self.delay.delay_ms(1).await;
                     if !self.before_deadline(started, STARTUP_TIMEOUT_MS) {
                         return Err(PowerError::PowerGoodTimeout(last));
                     }
                     let settled_pg = self.read(PMIC_ADDR, PMIC_PWRGOOD).await?;
+                    evidence.last_pg = Some(settled_pg);
                     if settled_pg != PGOOD_ALL_RAILS
                         || !self.before_deadline(started, STARTUP_TIMEOUT_MS)
                     {
                         return Err(PowerError::PowerGoodTimeout(settled_pg));
                     }
+                    evidence.stage = RampStage::CheckVcom;
                     self.expander_levels(VCOM, VCOM).await?;
                     // Allow VCOM_CTRL deglitch (TI pin specification).
                     self.delay.delay_ms(1).await;
@@ -1073,6 +1116,7 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
                         return Err(PowerError::EnableReadbackMismatch(enable));
                     }
                     let bias = self.inspect_expander().await?;
+                    evidence.last_pgood_pin = Some(bias.pgood_pin_high());
                     if bias.input_port0 & ALL_CONTROL != expected | VCOM
                         || bias.output_port0 & ALL_CONTROL != expected | VCOM
                         || bias.direction_port0 & ALL_CONTROL != 0
@@ -1081,12 +1125,14 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
                         // Read actual PG first so a lost rail is not hidden
                         // behind the aggregate physical pin dropping.
                         let pg = self.read(PMIC_ADDR, PMIC_PWRGOOD).await?;
+                        evidence.last_pg = Some(pg);
                         if pg != PGOOD_ALL_RAILS {
                             return Err(PowerError::PowerGoodLost(pg));
                         }
                         return Err(PowerError::PanelControlLost);
                     }
                     let pg = self.read(PMIC_ADDR, PMIC_PWRGOOD).await?;
+                    evidence.last_pg = Some(pg);
                     if pg != PGOOD_ALL_RAILS {
                         return Err(PowerError::PowerGoodLost(pg));
                     }
@@ -1097,7 +1143,10 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
                     if output_enabled {
                         self.expander_levels(OE, OE).await?;
                     }
+                    evidence.stage = RampStage::VerifyBias;
                     let ready = self.verify_live_rails_inner(output_enabled).await?;
+                    evidence.last_pg = Some(ready.power_good);
+                    evidence.last_pgood_pin = Some(ready.expander.pgood_pin_high());
                     if !self.before_deadline(started, STARTUP_TIMEOUT_MS) {
                         return Err(PowerError::PowerGoodTimeout(ready.power_good));
                     }
@@ -1178,6 +1227,17 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
     /// calling this method. The physical shutdown cannot be guaranteed if
     /// the I2C bus or the expander itself is stuck.
     pub(crate) async fn disable(&mut self) -> Result<(), PowerError<I2C::Error>> {
+        self.disable_inner(false).await
+    }
+
+    /// Allow pin release after a verified diagnostic shutdown, even if the
+    /// preceding ramp faulted. The owning one-shot bus remains locked out.
+    #[cfg(feature = "inkplate-bias-diagnostic")]
+    pub(crate) async fn disable_after_bias_check(&mut self) -> Result<(), PowerError<I2C::Error>> {
+        self.disable_inner(true).await
+    }
+
+    async fn disable_inner(&mut self, release_after_fault: bool) -> Result<(), PowerError<I2C::Error>> {
         if self.state == PowerState::Idle {
             // A cached Idle must not hide an externally altered pin state.
             self.state = PowerState::Faulted;
@@ -1198,7 +1258,7 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
         // Cancellation during shutdown must not leave a usable On state.
         self.state = PowerState::Faulted;
         let result = self.shutdown_sequence().await;
-        if !previously_faulted && result.is_ok() {
+        if (!previously_faulted || release_after_fault) && result.is_ok() {
             self.state = PowerState::Idle;
         } else {
             self.state = PowerState::Faulted;
@@ -2500,6 +2560,11 @@ mod tests {
         let result = power.enable().await;
         assert_eq!(result, Err(PowerError::PowerGoodTimeout(PGOOD_ALL_RAILS)));
         assert_eq!(power.state(), PowerState::Faulted);
+        let evidence = power.pmic_fault_snapshot().ramp.unwrap();
+        assert_eq!(evidence.stage, RampStage::WaitForPowerGood);
+        assert_eq!(evidence.last_pg, Some(PGOOD_ALL_RAILS));
+        assert_eq!(evidence.last_pgood_pin, None);
+        assert!(evidence.first_all_good_us.unwrap() >= 500_000);
         let (i2c, _) = power.release();
         assert!(!i2c.events[first..].iter().any(|event| matches!(event,
             Event::Write(EXPANDER_ADDR, PCAL_OUTPUT0, values) if values[0] & (OE | VCOM) != 0)));

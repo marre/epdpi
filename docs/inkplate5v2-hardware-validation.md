@@ -149,6 +149,18 @@ and the clock gate was off. These are digital observations on one board.
 Rail voltages, analogue discharge and the physical clock waveform remain
 unmeasured.
 
-The next diagnostic build is `pmic-bias-check`, which requires a separate
-serial command and performs one powered cycle with no scan. Physical
-validation of that build remains pending.
+## First armed panel bias attempt, 2026-12-06
+
+The maintainer ran the `pmic-bias-check` image built from `2f57384`.
+The run stopped at `PowerGoodTimeout(250)`. The last PMIC status
+value was `0xFA`, which has all monitored converter status bits set.
+The log did not record when that value was read, the last physical
+PWR_GOOD input, or how far verification had progressed. The interrupt
+reads reported INT1=00 and INT2=00.
+
+Shutdown returned the generic `Faulted` status. That image reused the
+ramp fault latch as a shutdown status, so the log could not distinguish
+a successfully checked shutdown from an unknown shutdown. There were
+no final shutdown readbacks in the log. This run does not pass the
+powered hardware check. Fully remove board power before further USB
+diagnostics and leave the bias command unarmed while investigating.

@@ -8,6 +8,22 @@ use super::{
 const PIXEL_BYTES: usize = INKPLATE5V2_ROW_BYTES - 16;
 type Row = [u8; INKPLATE5V2_ROW_BYTES];
 
+/// A diagnostic row already arranged in classic ESP32 I2S DMA byte order.
+pub struct PackedMonoRow(Row);
+
+impl PackedMonoRow {
+    fn new(logical: &Row) -> Result<Self, crate::i2s_parallel::PackError> {
+        let mut packed = [0; INKPLATE5V2_ROW_BYTES];
+        crate::i2s_parallel::pack_inkplate5v2_scanline(logical, &mut packed)?;
+        Ok(Self(packed))
+    }
+
+    /// The bytes to copy into the DMA buffer, including the trailing clocks.
+    pub fn as_bytes(&self) -> &Row {
+        &self.0
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Pass {
     Uniform(u8),
@@ -78,8 +94,8 @@ impl PhaseTiming {
 pub struct MonoRowTiming {
     /// Number of successfully transmitted and latched rows.
     pub rows: usize,
-    /// Packing the row and setting its length.
-    pub pack: PhaseTiming,
+    /// Copying the prepacked row and setting its DMA length.
+    pub stage: PhaseTiming,
     /// Resetting TX, preparing DMA, and priming the FIFO.
     pub prime: PhaseTiming,
     /// From the SPH/CKV hook through the software observation of TX idle.
@@ -93,11 +109,11 @@ pub struct MonoRowTiming {
 impl MonoRowTiming {
     pub(super) fn record_row(
         &mut self,
-        [pack, prime, tx, idle, reclaimed]: [u64; 5],
+        [stage, prime, tx, idle, reclaimed]: [u64; 5],
         latch: u64,
         done: u64,
     ) {
-        self.pack.record(pack, prime);
+        self.stage.record(stage, prime);
         self.prime.record(prime, tx);
         self.tx.record(tx, idle);
         self.reclaim.record(idle, reclaimed);
@@ -107,7 +123,7 @@ impl MonoRowTiming {
 
     /// Sum of the measured row phases. Gaps and between-pass work are excluded.
     pub fn total_us(&self) -> u64 {
-        self.pack.total_us + self.prime.total_us + self.tx.total_us
+        self.stage.total_us + self.prime.total_us + self.tx.total_us
             + self.reclaim.total_us + self.latch.total_us
     }
 }
@@ -156,13 +172,17 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             row_timing: MonoRowTiming::default(),
         };
         for (pass, repeat) in PASSES {
-            let rows = pass.rows();
+            let [top, bottom] = pass.rows();
+            let top = PackedMonoRow::new(&top).map_err(|_| Inkplate5v2BusError::RowLength)?;
+            let bottom = PackedMonoRow::new(&bottom).map_err(|_| Inkplate5v2BusError::RowLength)?;
+            let rows = [top, bottom];
             for _ in 0..repeat {
                 self.power.verify_logic_ready(true).map_err(Inkplate5v2BusError::Power)?;
                 let start = self.power.now_us();
                 self.start_frame_inner()?;
                 for y in 0..INKPLATE5V2_ROWS {
-                    self.write_row_inner(&rows[usize::from(y >= INKPLATE5V2_ROWS / 2)])?;
+                    let row = &rows[usize::from(y >= INKPLATE5V2_ROWS / 2)];
+                    self.write_row_using(INKPLATE5V2_ROW_BYTES, |tx| tx.stage_packed_row(row))?;
                     self.next_row_inner()?;
                 }
                 self.end_frame_inner()?;
@@ -187,12 +207,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn prepacked_mono_rows_have_the_expected_wire_layout() -> Result<(), crate::i2s_parallel::PackError> {
+        let [top, bottom] = Pass::Checkerboard { white: 0xaa }.rows();
+        let top = PackedMonoRow::new(&top)?;
+        let bottom = PackedMonoRow::new(&bottom)?;
+        for (row, left, right) in [(top, 0xaa, 0x55), (bottom, 0x55, 0xaa)] {
+            let bytes = row.as_bytes();
+            assert_eq!(bytes[..160], [left; 160]);
+            assert_eq!(bytes[160..320], [right; 160]);
+            assert_eq!(bytes[320..], [0; 16]);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn row_timing_aggregates_phases_without_counting_gaps() {
         let mut timing = MonoRowTiming::default();
         timing.record_row([10, 12, 15, 25, 26], 30, 34);
         timing.record_row([40, 41, 46, 58, 60], 61, 64);
         assert_eq!(timing.rows, 2);
-        let phases = [&timing.pack, &timing.prime, &timing.tx, &timing.reclaim, &timing.latch];
+        let phases = [&timing.stage, &timing.prime, &timing.tx, &timing.reclaim, &timing.latch];
         assert_eq!(phases.map(|phase| phase.total_us), [3, 8, 22, 3, 7]);
         assert_eq!(phases.map(|phase| phase.max_us), [2, 5, 12, 2, 4]);
         assert_eq!(timing.total_us(), 43);

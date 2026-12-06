@@ -116,9 +116,11 @@ with logic power only. PWRUP, VCOM and OE remain low throughout.
 On success the diagnostic logs the minimum and maximum complete pass
 times, total scan time and verified shutdown. A 30-second watchdog covers
 the run and recovery starts with boot preflight. There is no visible
-refresh. After shutdown the UART prints sums and maxima for packing,
-DMA/FIFO priming, the SPH/CKV hook through observed TX idle, buffer
-reclaim and latch. The remainder includes vertical start, between-pass
+refresh. Each pass group's row templates are packed once and copied
+into the owned DMA buffer for each transfer. After shutdown the UART
+prints sums and maxima for staging that copy, DMA/FIFO priming, the
+SPH/CKV hook through observed TX idle, buffer reclaim and latch. The
+remainder includes template packing, vertical start, between-pass
 checks, row bookkeeping and measurement overhead. These are elapsed
 times measured by the CPU; physical clock waveform and data order still
 require observation at the panel pins.

@@ -119,10 +119,29 @@ impl Esp32I2sTx {
         self.send_prepared().await
     }
 
+    #[cfg(feature = "inkplate-mono-dry")]
+    pub(crate) fn stage_packed_inkplate_row(
+        &mut self,
+        packed: &crate::inkplate5v2_bus::PackedMonoRow,
+    ) -> Result<(), I2sTxError> {
+        self.prepare_buffer(|buffer| {
+            let bytes = packed.as_bytes();
+            buffer.get_mut(..bytes.len()).ok_or(PackError::TooLong)?.copy_from_slice(bytes);
+            Ok(bytes.len())
+        })
+    }
+
     fn prepare_with_packer(
         &mut self,
         line: &[u8],
         packer: fn(&[u8], &mut [u8]) -> Result<usize, PackError>,
+    ) -> Result<(), I2sTxError> {
+        self.prepare_buffer(|buffer| packer(line, buffer))
+    }
+
+    fn prepare_buffer(
+        &mut self,
+        fill: impl FnOnce(&mut [u8]) -> Result<usize, PackError>,
     ) -> Result<(), I2sTxError> {
         // A failed prepare must never leave the previous row armed.
         self.prepared = false;
@@ -132,7 +151,7 @@ impl Esp32I2sTx {
         let Some(buffer) = self.buffer.as_mut() else {
             return Err(I2sTxError::Lost);
         };
-        let len = packer(line, buffer.as_mut_slice()).map_err(I2sTxError::Pack)?;
+        let len = fill(buffer.as_mut_slice()).map_err(I2sTxError::Pack)?;
         buffer.set_length(len);
         self.prepared = true;
         Ok(())

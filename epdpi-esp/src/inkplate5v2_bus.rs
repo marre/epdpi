@@ -49,7 +49,7 @@ pub const INKPLATE5V2_ROWS: usize = 720;
 #[cfg(feature = "inkplate-mono-dry")]
 mod mono_diagnostic;
 #[cfg(feature = "inkplate-mono-dry")]
-pub use mono_diagnostic::{MonoDryTiming, MonoRowTiming, PhaseTiming};
+pub use mono_diagnostic::{MonoDryTiming, MonoRowTiming, PackedMonoRow, PhaseTiming};
 #[cfg(feature = "inkplate-mono-dry")]
 use mono_diagnostic::profile_now_us;
 
@@ -82,6 +82,9 @@ pub trait Inkplate5v2Dma {
     /// Pack and size DMA data without changing GPIO or starting a transfer.
     /// Must complete *before* asserting SPH.
     fn prepare_vendor_row(&mut self, data: &[u8]) -> Result<(), Self::Error>;
+    /// Stage a previously packed monochrome diagnostic row in the DMA buffer.
+    #[cfg(feature = "inkplate-mono-dry")]
+    fn stage_packed_row(&mut self, row: &PackedMonoRow) -> Result<(), Self::Error>;
     /// Transmit the already prepared row. Returns after DMA completion.
     async fn send_prepared_row(&mut self) -> Result<(), Self::Error>;
 
@@ -221,6 +224,14 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
             return Err(Self::Error::Unprepared);
         }
         self.tx.prepare_inkplate5v2_scanline(data)
+    }
+
+    #[cfg(feature = "inkplate-mono-dry")]
+    fn stage_packed_row(&mut self, row: &PackedMonoRow) -> Result<(), Self::Error> {
+        if !self.armed {
+            return Err(Self::Error::Unprepared);
+        }
+        self.tx.stage_packed_inkplate_row(row)
     }
 
     async fn send_prepared_row(&mut self) -> Result<(), Self::Error> {
@@ -512,7 +523,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         data: &[u8; INKPLATE5V2_ROW_BYTES],
     ) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
         self.prepare_logic_row_diagnostic().await?;
-        self.transmit_row(data).await?;
+        self.transmit_row(|tx| tx.prepare_vendor_row(data)).await?;
         self.latch_row().await?;
         self.power.verify_logic_ready(true).await.map_err(Inkplate5v2BusError::Power)?;
         Ok(())
@@ -694,6 +705,14 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     async fn write_row_inner(&mut self, data: &[u8])
         -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error>
     {
+        self.write_row_using(data.len(), |tx| tx.prepare_vendor_row(data)).await
+    }
+
+    async fn write_row_using(
+        &mut self,
+        len: usize,
+        stage: impl FnOnce(&mut TX) -> Result<(), TX::Error>,
+    ) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
         if !self.frame_open || self.row_pending {
             return Err(Inkplate5v2BusError::Faulted);
         }
@@ -703,22 +722,22 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                 actual: self.completed_rows + 1,
             });
         }
-        if data.len() != INKPLATE5V2_ROW_BYTES {
+        if len != INKPLATE5V2_ROW_BYTES {
             return Err(Inkplate5v2BusError::RowLength);
         }
-        self.transmit_row(data).await?;
+        self.transmit_row(stage).await?;
         self.row_pending = true;
         Ok(())
     }
 
-    async fn transmit_row(&mut self, data: &[u8])
-        -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error>
-    {
-        // Pack/size DMA data while SPH is still high. This avoids moving
-        // 336 bytes and resizing descriptors in the time-critical interval.
+    async fn transmit_row(
+        &mut self,
+        stage: impl FnOnce(&mut TX) -> Result<(), TX::Error>,
+    ) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
+        // Fill and size the DMA buffer while SPH is still high.
         #[cfg(feature = "inkplate-mono-dry")]
-        let pack_start = profile_now_us();
-        self.tx.prepare_vendor_row(data).map_err(Inkplate5v2BusError::Dma)?;
+        let stage_start = profile_now_us();
+        stage(&mut self.tx).map_err(Inkplate5v2BusError::Dma)?;
         #[cfg(feature = "inkplate-mono-dry")]
         let priming_start = profile_now_us();
         let mut signals = Signals { power: &mut self.power, pins: &mut self.pins };
@@ -747,7 +766,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                     #[cfg(feature = "inkplate-mono-dry")]
                     {
                         let reclaimed = profile_now_us();
-                        self.mono_row_stamps = [pack_start, priming_start, before_tx, idle, reclaimed];
+                        self.mono_row_stamps = [stage_start, priming_start, before_tx, idle, reclaimed];
                     }
                     Ok(())
                 }
@@ -1092,6 +1111,8 @@ mod tests {
     struct FakeTx {
         transmissions: usize,
         preparations: usize,
+        #[cfg(feature = "inkplate-mono-dry")]
+        packed_rows: usize,
         prepared: bool,
         released: bool,
         fail_send: bool,
@@ -1126,6 +1147,13 @@ mod tests {
             if let Some(trace) = &self.trace { trace.borrow_mut().push("dma-prepared"); }
             Ok(())
         }
+        #[cfg(feature = "inkplate-mono-dry")]
+        fn stage_packed_row(&mut self, _row: &PackedMonoRow) -> Result<(), Self::Error> {
+            self.packed_rows += 1;
+            self.prepared = true;
+            Ok(())
+        }
+
         async fn send_prepared_row(&mut self) -> Result<(), Self::Error> {
             assert!(self.prepared);
             self.prepared = false;
@@ -1412,6 +1440,8 @@ mod tests {
         assert_eq!(result.row_timing.rows, 53 * INKPLATE5V2_ROWS);
         let (tx, power, _) = bus.release();
         assert_eq!(tx.transmissions, 53 * INKPLATE5V2_ROWS);
+        assert_eq!(tx.packed_rows, tx.transmissions);
+        assert_eq!(tx.preparations, 0);
         let (i2c, _) = power.release();
         for &(address, register, value) in &i2c.writes {
             if (address, register) == (0x20, 2) {

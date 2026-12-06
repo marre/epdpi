@@ -369,7 +369,7 @@ fn main() -> ! {
                     let row = &timing.row_timing;
                     esp_println::println!("Row timing: {} samples; total/max in us", row.rows);
                     for (label, phase) in [
-                        ("pack", &row.pack), ("prime", &row.prime), ("TX", &row.tx),
+                        ("stage", &row.stage), ("prime", &row.prime), ("TX", &row.tx),
                         ("reclaim", &row.reclaim), ("latch", &row.latch),
                     ] {
                         esp_println::println!("  {label}: {} / {}", phase.total_us, phase.max_us);

@@ -276,3 +276,24 @@ the software timing into row packing, DMA/FIFO priming, TX completion
 and row latch before using this cadence for a powered refresh. Neither
 the effective pin clock nor the time the panel would see each drive
 state was measured by this run.
+
+## Per-row timing of the monochrome dry waveform, 2026-12-06
+
+The instrumented `f820f0b` image completed all 38,160 rows. Pass times
+were 114,976–115,549 us, with a total of 6,418,923 us. Bias was never
+requested and shutdown readbacks passed. This run adds timestamp and
+aggregation overhead relative to the earlier 5,386,176 us run.
+
+| Phase | Total (us) | Mean per row (us) | Maximum (us) |
+| --- | ---: | ---: | ---: |
+| Pack and set length | 2,681,317 | 70.3 | 134 |
+| DMA/FIFO priming | 658,715 | 17.3 | 189 |
+| SPH/CKV hook to observed TX idle | 1,080,081 | 28.3 | 92 |
+| Reclaim | 274,542 | 7.2 | 55 |
+| Latch | 852,404 | 22.3 | 55 |
+
+Another 871,864 us fell outside the measured row phases. Per-row packing
+was the largest measured cost. The next image packs the templates once
+per pass group, separately measuring the copy into the DMA buffer as
+`stage`. The timing run measured software boundaries and did not verify
+physical edge timing.

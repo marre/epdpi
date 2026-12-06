@@ -42,8 +42,8 @@
 //! # `esp-hal` version
 //!
 //! `esp-hal` types appear in the public API (`Output`, `I8080`, the DMA types), so this crate
-//! follows `esp-hal` closely. `epdpi-esp` 0.1 works with `esp-hal` 1.1.x (`~1.1.0`, with its
-//! `unstable` feature). A new major or minor version of `esp-hal` needs a new `epdpi-esp`.
+//! follows `esp-hal` closely. Applications must use the same Git revision of `esp-hal`
+//! as this crate because its public API uses HAL types.
 //!
 //! # Cargo features
 //!

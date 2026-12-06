@@ -7,9 +7,9 @@ They exist because the 16-gray waveforms are built for M5GFX's row data phase of
 | Bus | Row data phase | Needs |
 | :--- | :--- | :--- |
 | `fast_bus::Esp32s3Bus` | about 62 us | no feature, writes the S3 GPIO registers |
-| `lcd_bus::LcdBus` | about 22 us measured | `esp32s3` feature, `esp-hal` 1.1 |
-| `shift_reg_bus::ShiftRegBus` | set by the row time, 22 us by default | `esp32s3` feature, `esp-hal` 1.1 |
-| `i2s_parallel::Esp32I2sTx` | depends on configured I2S1 clock; unmeasured | `esp32` feature, `esp-hal` 1.1 |
+| `lcd_bus::LcdBus` | about 22 us measured | `esp32s3` feature |
+| `shift_reg_bus::ShiftRegBus` | set by the row time, 22 us by default | `esp32s3` feature |
+| `i2s_parallel::Esp32I2sTx` | depends on configured I2S1 clock; unmeasured | `esp32` feature |
 
 The 6.5 us that `LcdBus` takes over the computed 15.5 us is the `send()` setup, which was not
 isolated. A whole `LcdBus` row takes about 117 us (computed, not measured here), against about
@@ -49,12 +49,10 @@ SPV, LE, the PCAL6416A GPIO expander or the TPS65186 PMIC. A board-specific
 `EpdParallelBus` wrapper must sequence these safely. Do not enable the e-paper
 power rails until that implementation is tested.
 
-`epdpi-esp` depends on `esp-hal` 1.1 (with its `unstable` feature). Cargo allows one copy of
-`esp-hal`, so your project must use a compatible version.
-
-`esp-hal` types are part of the public API (`Output`, `I8080`, the DMA types), so a new major
-version of `esp-hal` needs a new version of `epdpi-esp` that is not compatible with this one. The
-dependency is written `~1.1.0` for that reason: `epdpi-esp` 0.1 works with `esp-hal` 1.1.x only.
+The ESP transports use the `unstable` APIs from esp-hal commit
+`7d89defe15b838fd0171f168c84c5d684748b65a`, which fixes classic ESP32 I2S TX startup.
+Applications using these transports must use the same Git source and revision because
+HAL types appear in the public API. See the bring-up firmware manifest for an example.
 
 ## Async
 

@@ -198,3 +198,17 @@ checks, then restores the previous P0.7 pull before PMIC sleep. It logs
 the final expander registers on a shutdown error and separately reports
 whether the awake shutdown checks passed. The exact pin release mismatch
 on the physical board remains unknown.
+
+## First complete panel bias cycle, 2026-12-06
+
+The maintainer's board passed the supervised one-shot bias diagnostic using
+the pull-restoration build (`bc43685`). The first all-good PMIC reading
+occurred 34421 us after PWRUP. At bias readiness ENABLE=3F, PG=FA and
+physical PWR_GOOD was high. The ramp took 60335 us. OE remained low and
+the firmware sent no scanlines.
+
+Awake shutdown verification passed. The final PCAL snapshot was INPUT0=00,
+OUTPUT0=C0, DIR0=C7, OUTPUT1=FE, DIR1=FE, with PWR_GOOD low and the clock
+gate off. INT1 and INT2 both read zero. The firmware reported PASS and halted.
+This demonstrates one digitally verified bias cycle on this board. Analogue
+rail timing and visible refresh remain unverified.

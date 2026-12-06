@@ -258,3 +258,21 @@ OUTPUT1=FE and DIR1=FE, with PWR_GOOD low and the clock gate off.
 This run exercises the reordered start on hardware. It leaves the
 physical clock waveform, data ordering and end-of-row timing unmeasured.
 No vertical scan or visible refresh was attempted.
+
+## Full monochrome dry waveform, 2026-12-06
+
+The `a31a08a` image completed all 53 passes (38,160 rows) with the
+prepared-start transport and logic supply only. Pass times were
+95,505–95,963 us. Total scan time, including between-pass checks, was
+5,386,176 us. Shutdown passed. Final PCAL readbacks were INPUT0=00,
+OUTPUT0=C0, DIR0=C7, OUTPUT1=FE and DIR1=FE, with PWR_GOOD low and the
+clock gate off.
+
+The pass time works out to about 133 us per row averaged over the whole
+pass. It includes vertical start, row control, transfer work and the
+inter-pass delay. At the configured 16 MHz, 336 samples would account
+for 21 us per row on the wire if the clock behaves as expected. Split
+the software timing into row packing, DMA/FIFO priming, TX completion
+and row latch before using this cadence for a powered refresh. Neither
+the effective pin clock nor the time the panel would see each drive
+state was measured by this run.

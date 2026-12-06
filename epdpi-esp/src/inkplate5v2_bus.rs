@@ -442,6 +442,38 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         self.power.ramp_after_logic(false).await.map_err(Inkplate5v2BusError::Power)
     }
 
+    /// Transmit and latch one row with the panel logic supply enabled.
+    /// OE, PWRUP, VCOM, GMOD and SPV remain low. The caller must arm the
+    /// diagnostic before entering and provide a watchdog around HAL startup.
+    #[cfg(feature = "inkplate-row-diagnostic")]
+    pub async fn check_board_row(
+        &mut self,
+        data: &[u8; INKPLATE5V2_ROW_BYTES],
+    ) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
+        if self.faulted {
+            return Err(Inkplate5v2BusError::Faulted);
+        }
+        let row = self.check_board_row_inner(data).await;
+        let shutdown = self.shutdown_panel().await;
+        self.faulted = true;
+        shutdown.and(row)
+    }
+
+    #[cfg(feature = "inkplate-row-diagnostic")]
+    async fn check_board_row_inner(
+        &mut self,
+        data: &[u8; INKPLATE5V2_ROW_BYTES],
+    ) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
+        self.prepare_sequence(false).await?;
+        self.power.enable_logic_supply().await.map_err(Inkplate5v2BusError::Power)?;
+        self.tx.arm_pins().map_err(Inkplate5v2BusError::Dma)?;
+        self.pins.sph.set_high().map_err(Inkplate5v2BusError::Gpio)?;
+        self.transmit_row(data).await?;
+        self.latch_row().await?;
+        self.power.verify_logic_ready(true).await.map_err(Inkplate5v2BusError::Power)?;
+        Ok(())
+    }
+
     /// Shut down prepared panel GPIOs and request PMIC off. This is also
     /// available to the HV-locked low-voltage diagnostic firmware.
     pub async fn shutdown_panel(&mut self) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
@@ -620,6 +652,14 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         if data.len() != INKPLATE5V2_ROW_BYTES {
             return Err(Inkplate5v2BusError::RowLength);
         }
+        self.transmit_row(data).await?;
+        self.row_pending = true;
+        Ok(())
+    }
+
+    async fn transmit_row(&mut self, data: &[u8])
+        -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error>
+    {
         // Pack/size DMA data while SPH is still high. This avoids moving
         // 336 bytes and resizing descriptors in the time-critical interval.
         self.tx.prepare_vendor_row(data).map_err(Inkplate5v2BusError::Dma)?;
@@ -630,9 +670,12 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         // Still not cycle-equivalent to Soldered: esp-hal sets up its DMA
         // descriptor and starts TX here, after SPH/CKV. Measure this
         // interval before enabling any panel bias rails.
-        self.tx.send_prepared_row().await.map_err(Inkplate5v2BusError::Dma)?;
-        self.row_pending = true;
-        Ok(())
+        self.tx.send_prepared_row().await.map_err(Inkplate5v2BusError::Dma)
+    }
+
+    async fn latch_row(&mut self) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
+        let mut s = Signals { power: &mut self.power, pins: &mut self.pins };
+        timing::row_end(&mut s).await.map_err(Self::signal_error)
     }
 
     async fn next_row_inner(&mut self)
@@ -641,8 +684,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         if !self.frame_open || !self.row_pending {
             return Err(Inkplate5v2BusError::Faulted);
         }
-        let mut s = Signals { power: &mut self.power, pins: &mut self.pins };
-        timing::row_end(&mut s).await.map_err(Self::signal_error)?;
+        self.latch_row().await?;
         self.row_pending = false;
         self.completed_rows += 1;
         Ok(())
@@ -1197,6 +1239,38 @@ mod tests {
         assert!(!i2c.writes.iter().any(|&(address, register, value)|
             address == 0x20 && register == 2 && value & 0x30 != 0
         ));
+    }
+
+    #[cfg(feature = "inkplate-row-diagnostic")]
+    #[test]
+    fn board_row_keeps_bias_off_and_cleans_up_after_success_or_dma_failure() {
+        for fail_send in [false, true] {
+            let mut bus = bus();
+            bus.tx.fail_send = fail_send;
+            let data = [0; INKPLATE5V2_ROW_BYTES];
+            let result = bus.check_board_row(&data);
+            if fail_send {
+                assert!(matches!(result, Err(Inkplate5v2BusError::Dma(BusFault))));
+            } else {
+                result.unwrap();
+                assert_eq!(bus.tx.transmissions, 1);
+            }
+            assert!(matches!(bus.check_board_row(&data), Err(Inkplate5v2BusError::Faulted)));
+            let snapshot = bus.inspect().unwrap();
+            assert!(!snapshot.clock_enabled());
+            assert!(!snapshot.pgood_pin_high());
+            let (tx, power, pins) = bus.release();
+            assert!(tx.released && pins.le.released && pins.ckv.released && pins.sph.released);
+            let (i2c, _) = power.release();
+            assert_eq!(i2c.pmic_enable, 0);
+            let enable_writes: Vec<_> = i2c.writes.iter()
+                .filter_map(|&(address, reg, value)| ((address, reg) == (0x48, 1)).then_some(value))
+                .collect();
+            assert_eq!(enable_writes, [0x20, 0]);
+            assert!(i2c.writes.iter().all(|&(address, reg, value)|
+                (address, reg) != (0x20, 2) || value & 0x37 == 0
+            ));
+        }
     }
 
     // Exercise the internal sequencing helper in isolation, with a fake DMA

@@ -72,6 +72,21 @@ timer-group watchdog resets the ESP32 and the diagnostic reports the reset
 reason without starting another run. Save the last row logged and the reset
 reason if that happens.
 
+## Logic-only board row check
+
+After the isolated DMA check passes, build with `--features board-row-check
+--bin inkplate5v2-bringup`. The app uses the board’s routed I2S clock and data
+and the real SPH, CKV and LE row sequence. It enables only the logic supply,
+keeps PWRUP, VCOM and OE low, and leaves SPV and GMOD low throughout. This
+checks one row, without a vertical scan or a visible refresh.
+
+At the serial prompt, enter `ARM BOARD ROW` within 60 seconds. Expect
+`PASS: one board DMA row; bias never requested; shutdown verified.` The app
+then halts. A hardware watchdog covers startup, the row and shutdown.
+After a reset the diagnostic runs boot preflight, including shutdown-only
+containment for recognized retained states. It never retries a row
+automatically. Capture the full serial log if it fails or resets.
+
 ## Repeated low-voltage test
 
 Only after the read-only and single-cycle tests succeed, build and flash

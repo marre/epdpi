@@ -65,6 +65,11 @@ jobs:
       - name: Build isolated I2S1 DMA diagnostic
         working-directory: firmware/inkplate5v2-bringup
         run: cargo build --release --features dma-check --bin inkplate5v2-dma-check --target xtensa-esp32-none-elf -Zbuild-std=core,alloc
+      - name: Test board row diagnostic with simulated hardware
+        run: cargo +stable test -p epdpi-esp --features inkplate-row-diagnostic
+      - name: Build opt-in logic-only board row diagnostic
+        working-directory: firmware/inkplate5v2-bringup
+        run: cargo build --release --features board-row-check --bin inkplate5v2-bringup --target xtensa-esp32-none-elf -Zbuild-std=core,alloc
       - name: Check ordinary read-only image still builds
         working-directory: firmware/inkplate5v2-diagnostic
         run: cargo build --release --target xtensa-esp32-none-elf -Zbuild-std=core,alloc

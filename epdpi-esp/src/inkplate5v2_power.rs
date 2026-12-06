@@ -1075,7 +1075,7 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
         self.verify_logic_ready(clock_required).await.map(|_| ())
     }
 
-    async fn verify_logic_ready(&mut self, clock_required: bool) -> Result<ExpanderSnapshot, PowerError<I2C::Error>> {
+    pub(crate) async fn verify_logic_ready(&mut self, clock_required: bool) -> Result<ExpanderSnapshot, PowerError<I2C::Error>> {
         // Recheck the logic-only state before allowing panel signals high.
         let snapshot = self.inspect_expander().await?;
         if snapshot.direction_port0 & (ALL_CONTROL | PWR_GOOD_PIN) != PWR_GOOD_PIN

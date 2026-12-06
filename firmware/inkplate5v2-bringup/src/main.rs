@@ -18,7 +18,7 @@ use esp_hal::{
     time::{Duration, Instant},
 };
 
-#[cfg(any(feature = "low-voltage-prep", feature = "pmic-bias-check"))]
+#[cfg(any(feature = "low-voltage-prep", feature = "pmic-bias-check", feature = "board-row-check"))]
 use epdpi_esp::inkplate5v2_bus::{Inkplate5v2Bus, Inkplate5v2DirectPins, Inkplate5v2Tx};
 #[cfg(any(feature = "low-voltage-prep", feature = "pmic-standby-check", feature = "pmic-logic-check", feature = "pmic-bias-check"))]
 use epdpi_esp::inkplate5v2_power::PmicSnapshot;
@@ -27,13 +27,17 @@ use epdpi_esp::inkplate5v2_power::PmicSnapshot;
     all(feature = "low-voltage-prep", feature = "pmic-standby-check"),
     all(feature = "low-voltage-prep", feature = "pmic-logic-check"),
     all(feature = "pmic-standby-check", feature = "pmic-logic-check"),
+    all(feature = "board-row-check", any(
+        feature = "low-voltage-prep", feature = "pmic-standby-check", feature = "pmic-logic-check",
+        feature = "pmic-bias-check",
+    )),
     all(feature = "pmic-bias-check", any(
         feature = "low-voltage-prep", feature = "pmic-standby-check", feature = "pmic-logic-check",
     )),
 ))]
 compile_error!("Select exactly one bring-up mode.");
 
-#[cfg(any(feature = "low-voltage-prep", feature = "pmic-bias-check"))]
+#[cfg(any(feature = "low-voltage-prep", feature = "pmic-bias-check", feature = "board-row-check"))]
 use esp_hal::{
     dma_tx_buffer,
     gpio::{Flex, Pin},
@@ -58,7 +62,7 @@ fn log_snapshot(snapshot: ExpanderSnapshot) {
     esp_println::println!("PGOOD is a logic reading, NOT a physical rail-voltage measurement.");
 }
 
-#[cfg(any(feature = "low-voltage-prep", feature = "pmic-standby-check", feature = "pmic-logic-check", feature = "pmic-bias-check"))]
+#[cfg(any(feature = "low-voltage-prep", feature = "pmic-standby-check", feature = "pmic-logic-check", feature = "pmic-bias-check", feature = "board-row-check"))]
 fn halt() -> ! {
     loop { core::hint::spin_loop(); }
 }
@@ -93,6 +97,7 @@ fn log_pmic(snapshot: PmicSnapshot) {
     );
 }
 
+#[cfg(not(feature = "board-row-check"))]
 fn wait_for_next_snapshot() {
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(5) {
@@ -100,9 +105,9 @@ fn wait_for_next_snapshot() {
     }
 }
 
-#[cfg(feature = "pmic-bias-check")]
-fn wait_for_bias_arm(rx: &mut esp_hal::uart::UartRx<'_, esp_hal::Blocking>) -> bool {
-    const COMMAND: &[u8] = b"ARM PANEL BIAS";
+#[cfg(any(feature = "pmic-bias-check", feature = "board-row-check"))]
+fn wait_for_arm(rx: &mut esp_hal::uart::UartRx<'_, esp_hal::Blocking>, command: &str) -> bool {
+    let command_bytes = command.as_bytes();
     // A buffered command from before the prompt must never arm the test.
     let mut byte = [0];
     for _ in 0..128 {
@@ -116,7 +121,7 @@ fn wait_for_bias_arm(rx: &mut esp_hal::uart::UartRx<'_, esp_hal::Blocking>) -> b
     if rx.read_ready() {
         return false;
     }
-    esp_println::println!("To run one cycle, send ARM PANEL BIAS followed by Enter within 60 seconds.");
+    esp_println::println!("To run one cycle, send {command} followed by Enter within 60 seconds.");
     let started = Instant::now();
     let mut received = 0;
     while started.elapsed() < Duration::from_secs(60) {
@@ -128,8 +133,8 @@ fn wait_for_bias_arm(rx: &mut esp_hal::uart::UartRx<'_, esp_hal::Blocking>) -> b
             return false;
         }
         match byte[0] {
-            b'\r' | b'\n' => return received == COMMAND.len(),
-            input if COMMAND.get(received) == Some(&input) => received += 1,
+            b'\r' | b'\n' => return received == command_bytes.len(),
+            input if command_bytes.get(received) == Some(&input) => received += 1,
             _ => return false,
         }
     }
@@ -141,7 +146,7 @@ fn main() -> ! {
     let peripherals = esp_hal::init(esp_hal::Config::default());
 
     // Configure UART0 before logging so it cannot reset a pending snapshot.
-    #[cfg(feature = "pmic-bias-check")]
+    #[cfg(any(feature = "pmic-bias-check", feature = "board-row-check"))]
     let mut arming_uart = {
         use esp_hal::uart::{Config, UartRx};
         match UartRx::new(peripherals.UART0, Config::default()) {
@@ -155,10 +160,15 @@ fn main() -> ! {
 
     esp_println::println!("Inkplate 5 Gen 2 / epdpi board bring-up v0.1.0");
     esp_println::println!("Target: classic ESP32 WROVER-E, ED052TC4");
-    #[cfg(not(feature = "pmic-bias-check"))]
+    #[cfg(not(any(feature = "pmic-bias-check", feature = "board-row-check")))]
     esp_println::println!("High-voltage and display scanning are DISABLED.");
     #[cfg(feature = "pmic-bias-check")]
     esp_println::println!("Display scanning DISABLED; experimental panel bias diagnostic.");
+    #[cfg(feature = "board-row-check")]
+    esp_println::println!(
+        "Mode: ONE-SHOT BOARD ROW CHECK; LOGIC SUPPLY ONLY; OE OFF. Reset: {:?}",
+        esp_hal::system::reset_reason(),
+    );
     esp_println::println!("Before flashing, verify the original full-flash backup and ROM recovery.");
 
     let i2c = match I2c::new(peripherals.I2C0, I2cConfig::default()
@@ -175,7 +185,7 @@ fn main() -> ! {
 
     // Default build: create NO display output pins, I2S, or PMIC writes.
     // The read-only first-stage diagnostic remains independently buildable.
-    #[cfg(not(any(feature = "low-voltage-prep", feature = "pmic-standby-check", feature = "pmic-logic-check", feature = "pmic-bias-check")))]
+    #[cfg(not(any(feature = "low-voltage-prep", feature = "pmic-standby-check", feature = "pmic-logic-check", feature = "pmic-bias-check", feature = "board-row-check")))]
     {
         esp_println::println!("Mode: READ ONLY (no PCAL output/configuration register writes)");
         let mut power = power;
@@ -246,7 +256,7 @@ fn main() -> ! {
         }
     }
 
-    #[cfg(any(feature = "low-voltage-prep", feature = "pmic-bias-check"))]
+    #[cfg(any(feature = "low-voltage-prep", feature = "pmic-bias-check", feature = "board-row-check"))]
     {
         #[cfg(feature = "low-voltage-prep")]
         {
@@ -284,10 +294,25 @@ fn main() -> ! {
         esp_println::println!("Read-only power-entry preflight passed.");
 
         #[cfg(feature = "pmic-bias-check")]
-        if !wait_for_bias_arm(&mut arming_uart) {
+        if !wait_for_arm(&mut arming_uart, "ARM PANEL BIAS") {
             esp_println::println!("Arming cancelled. No bias request. Halted.");
             halt();
         }
+
+        #[cfg(feature = "board-row-check")]
+        let mut watchdog = {
+            use esp_hal::timer::timg::{MwdtStage, TimerGroup};
+            if !wait_for_arm(&mut arming_uart, "ARM BOARD ROW") {
+                esp_println::println!("Arming cancelled. No row requested. Halted.");
+                halt();
+            }
+            esp_println::println!("Starting board row check.");
+            let mut watchdog = TimerGroup::new(peripherals.TIMG0).wdt;
+            watchdog.set_timeout(MwdtStage::Stage0, Duration::from_secs(2));
+            watchdog.enable();
+            watchdog.feed();
+            watchdog
+        };
 
         // Keep the direct control pins flexible and initially non-driving.
         // The bus arms the pins only after its own off-state checks.
@@ -315,6 +340,31 @@ fn main() -> ! {
         };
         let tx = Inkplate5v2Tx::new(peripherals.I2S1, peripherals.DMA_I2S1, tx_buffer, pixel_pins);
         let mut bus = Inkplate5v2Bus::new(tx, power, pins);
+
+        #[cfg(feature = "board-row-check")]
+        {
+            use epdpi_esp::inkplate5v2_bus::INKPLATE5V2_ROW_BYTES;
+            let mut row = [0; INKPLATE5V2_ROW_BYTES];
+            row[..INKPLATE5V2_ROW_BYTES - 16].fill(0x5a);
+            let result = bus.check_board_row(&row);
+            let final_snapshot = bus.inspect();
+            watchdog.disable();
+            match &final_snapshot {
+                Ok(snapshot) => log_snapshot(*snapshot),
+                Err(error) => esp_println::println!("Final PCAL readback failed: {error:?}"),
+            }
+            match (result, final_snapshot) {
+                (Ok(()), Ok(snapshot)) if !snapshot.pgood_pin_high() && !snapshot.clock_enabled() => {
+                    esp_println::println!("PASS: one board DMA row; bias never requested; shutdown verified.");
+                }
+                (Err(error), _) => {
+                    esp_println::println!("FAIL: board row check: {error:?}");
+                    esp_println::println!("PMIC fault evidence: {:?}", bus.power().pmic_fault_snapshot());
+                }
+                _ => esp_println::println!("FAIL: final shutdown readback."),
+            }
+            halt();
+        }
 
         #[cfg(feature = "pmic-bias-check")]
         {

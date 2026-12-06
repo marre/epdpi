@@ -258,6 +258,7 @@ fn main() -> ! {
         {
             esp_println::println!("Mode: ONE-SHOT PANEL BIAS CHECK; OE OFF; NO SCANNING");
             esp_println::println!("PWR_GOOD pull-up check enabled for the armed run.");
+            esp_println::println!("PWR_GOOD pull restored after verified awake shutdown.");
         }
 
         // First record the state as found. The power controller will refuse
@@ -337,6 +338,10 @@ fn main() -> ! {
             }
             if let Err(error) = check.shutdown {
                 esp_println::println!("Shutdown verification failed: {error:?}. Treat rail state as unknown.");
+                match bus.inspect() {
+                    Ok(snapshot) => esp_println::println!("Final PCAL readback: {snapshot:?}"),
+                    Err(error) => esp_println::println!("Final PCAL readback unavailable: {error:?}"),
+                }
             } else {
                 match bus.inspect() {
                     Ok(snapshot) => {

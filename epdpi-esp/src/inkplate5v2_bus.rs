@@ -753,6 +753,7 @@ mod tests {
         physical_pgood: Rc<Cell<Option<bool>>>,
         pgood_requires_pullup: bool,
         pgood_disconnected: bool,
+        pgood_releases_in_sleep: bool,
         standby_reads: Rc<Cell<usize>>,
         factory_vcom1: Rc<Cell<u8>>,
         trace: Option<Rc<RefCell<Vec<&'static str>>>>,
@@ -768,6 +769,7 @@ mod tests {
                 physical_pgood: Rc::new(Cell::new(None)),
                 pgood_requires_pullup: false,
                 pgood_disconnected: false,
+                pgood_releases_in_sleep: false,
                 standby_reads: Rc::new(Cell::new(0)),
                 factory_vcom1: Rc::new(Cell::new(0xfc)),
                 trace: None,
@@ -842,8 +844,9 @@ mod tests {
                                 && self.regs0[2] & 0x10 != 0
                                 && self.rails_ready.get();
                             let pullup = self.regs0[0x46] & self.regs0[0x48] & 0x80 != 0;
+                            let asleep = self.regs0[2] & !self.regs0[6] & 0x08 == 0;
                             let physical = self.physical_pgood.get().unwrap_or(
-                                (powered || self.pgood_disconnected)
+                                (powered || self.pgood_disconnected || (asleep && self.pgood_releases_in_sleep))
                                     && (!self.pgood_requires_pullup || pullup),
                             );
                             (self.regs0[0] & !0x80) | (self.regs0[2] & !self.regs0[6] & 0x3f)
@@ -1113,6 +1116,7 @@ mod tests {
     fn bias_check_keeps_oe_and_i2s_off_and_releases_pins() {
         let mut i2c = FakeI2c::fresh();
         i2c.pgood_requires_pullup = true;
+        i2c.pgood_releases_in_sleep = true;
         i2c.regs0[0x46] = 0x40;
         i2c.regs0[0x48] = 0x40;
         let mut bus = bus_with_i2c(i2c);
@@ -1122,6 +1126,7 @@ mod tests {
         assert!(ready.expander.pgood_pin_high());
         assert_eq!(ready.expander.output_port0 & 1, 0);
         check.shutdown.unwrap();
+        assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
 
         let released = bus.inspect().unwrap();
         assert!(!released.pgood_pin_high());
@@ -1134,8 +1139,13 @@ mod tests {
 
         let (_, power, _) = bus.release();
         let (i2c, _) = power.release();
-        assert_eq!(i2c.regs0[0x46], 0xc0);
-        assert_eq!(i2c.regs0[0x48], 0xc0);
+        assert!(i2c.writes.contains(&(0x20, 0x46, 0xc0)));
+        assert!(i2c.writes.contains(&(0x20, 0x48, 0xc0)));
+        assert_eq!(i2c.regs0[0x46], 0x40);
+        assert_eq!(i2c.regs0[0x48], 0x40);
+        let logic_off = i2c.writes.iter().rposition(|&write| write == (0x48, 0x01, 0)).unwrap();
+        let pull_restored = i2c.writes.iter().rposition(|&write| write == (0x20, 0x46, 0x40)).unwrap();
+        assert!(logic_off < pull_restored);
         let control_writes = i2c.writes.iter()
             .filter(|&&(address, register, _)| (address, register) == (0x20, 2));
         for &(_, _, value) in control_writes {

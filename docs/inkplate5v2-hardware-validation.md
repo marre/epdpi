@@ -183,3 +183,18 @@ internal pull-up on P0.7 and verifies that the awake PMIC holds it
 low with the bias rails off. It still requires both PG and PWR_GOOD
 for readiness. This explains a plausible failure mechanism, pending a
 supervised run with the pull-up enabled.
+
+## Bias readiness with the internal pull-up, 2026-12-06
+
+The `6853108` image observed PMIC `PG=0xFA` and physical PWR_GOOD high.
+The bias-ready sample was ENABLE=3F, INPUT0=BE, OUTPUT0=FE, DIR0=C0.
+The PMIC first reported all converter status bits set at 34426 us.
+No scans ran. The run failed overall with `LowVoltageReadbackMismatch`
+during expander pin release, after the awake PMIC shutdown sequence had
+returned success. That image omitted the final expander snapshot on error.
+
+The next image keeps the diagnostic pull-up through the awake shutdown
+checks, then restores the previous P0.7 pull before PMIC sleep. It logs
+the final expander registers on a shutdown error and separately reports
+whether the awake shutdown checks passed. The exact pin release mismatch
+on the physical board remains unknown.

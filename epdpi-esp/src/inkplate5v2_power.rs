@@ -196,6 +196,8 @@ pub struct PmicFaultSnapshot {
     /// A signature reported in upstream issue #297, not a root-cause diagnosis.
     pub partial_power: Option<PartialPowerEvidence>,
     pub ramp: Option<RampEvidence>,
+    /// Both PG indications were low and ENABLE read zero before sleep.
+    pub awake_off_verified: bool,
 }
 
 /// Last ramp stage reached before the driver started shutdown.
@@ -300,6 +302,8 @@ pub struct Inkplate5v2Power<I2C, DELAY> {
     state: PowerState,
     idle_snapshot: Option<PmicSnapshot>,
     fault_snapshot: PmicFaultSnapshot,
+    #[cfg(feature = "inkplate-bias-diagnostic")]
+    original_pgood_pull: Option<(u8, u8)>,
     shutdown_budget: u16,
 }
 
@@ -313,6 +317,8 @@ impl<I2C, DELAY> Inkplate5v2Power<I2C, DELAY> {
             state: PowerState::Uninitialized,
             idle_snapshot: None,
             fault_snapshot: PmicFaultSnapshot::default(),
+            #[cfg(feature = "inkplate-bias-diagnostic")]
+            original_pgood_pull: None,
             shutdown_budget: SHUTDOWN_TIMEOUT_MS,
         }
     }
@@ -811,8 +817,30 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
         if self.state != PowerState::LogicReady {
             return Err(PowerError::InvalidState(self.state));
         }
-        let select = self.read(EXPANDER_ADDR, PCAL_PULL_SELECT0).await? | PWR_GOOD_PIN;
-        let enable = self.read(EXPANDER_ADDR, PCAL_PULL_ENABLE0).await? | PWR_GOOD_PIN;
+        let select = self.read(EXPANDER_ADDR, PCAL_PULL_SELECT0).await?;
+        let enable = self.read(EXPANDER_ADDR, PCAL_PULL_ENABLE0).await?;
+        self.original_pgood_pull = Some((select & PWR_GOOD_PIN, enable & PWR_GOOD_PIN));
+        self.write_pgood_pull(select | PWR_GOOD_PIN, enable | PWR_GOOD_PIN).await?;
+        self.verify_logic_ready(true).await.map(|_| ())
+    }
+
+    #[cfg(feature = "inkplate-bias-diagnostic")]
+    async fn restore_bias_power_good(&mut self) -> Result<(), PowerError<I2C::Error>> {
+        let Some((original_select, original_enable)) = self.original_pgood_pull else {
+            return Ok(());
+        };
+        let select = self.read(EXPANDER_ADDR, PCAL_PULL_SELECT0).await?;
+        let enable = self.read(EXPANDER_ADDR, PCAL_PULL_ENABLE0).await?;
+        self.write_pgood_pull(
+            (select & !PWR_GOOD_PIN) | original_select,
+            (enable & !PWR_GOOD_PIN) | original_enable,
+        ).await?;
+        self.original_pgood_pull = None;
+        Ok(())
+    }
+
+    #[cfg(feature = "inkplate-bias-diagnostic")]
+    async fn write_pgood_pull(&mut self, select: u8, enable: u8) -> Result<(), PowerError<I2C::Error>> {
         self.write(EXPANDER_ADDR, PCAL_PULL_SELECT0, &[select]).await?;
         self.write(EXPANDER_ADDR, PCAL_PULL_ENABLE0, &[enable]).await?;
         if self.read(EXPANDER_ADDR, PCAL_PULL_SELECT0).await? != select
@@ -820,7 +848,7 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
         {
             return Err(PowerError::LowVoltageReadbackMismatch);
         }
-        self.verify_logic_ready(true).await.map(|_| ())
+        Ok(())
     }
 
     /// Finish power-up only after the caller establishes powered idle levels.
@@ -1318,6 +1346,7 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
     }
 
     async fn shutdown_sequence(&mut self) -> Result<(), PowerError<I2C::Error>> {
+        self.fault_snapshot.awake_off_verified = false;
         let mut first: Option<PowerError<I2C::Error>> = None;
         // Stop source driving first. Then VCOM off, then request rails off.
         if let Err(e) = self.expander_levels(OE | GMOD | SPV, 0).await {
@@ -1413,11 +1442,21 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
                 // conservative dwell is harmless there too. Never use this
                 // delay as proof of analogue discharge.
                 self.delay.delay_ms(PANEL_SETTLE_MS).await;
-                let disabled = self.verify_off_then_disable_logic().await;
-                if let Err(e) = disabled
-                    && first.is_none()
-                {
-                    first = Some(e);
+                match self.verify_off_then_disable_logic().await {
+                    Ok(()) => {
+                        self.fault_snapshot.awake_off_verified = true;
+                        // The diagnostic pull-up qualifies the awake PGOOD
+                        // checks. Restore the board's previous setting before
+                        // WAKEUP falls, when the open-drain pin may release.
+                        #[cfg(feature = "inkplate-bias-diagnostic")]
+                        if let Err(error) = self.restore_bias_power_good().await
+                            && first.is_none()
+                        {
+                            first = Some(error);
+                        }
+                    }
+                    Err(error) if first.is_none() => first = Some(error),
+                    Err(_) => {}
                 }
             }
         } else if first.is_none() {

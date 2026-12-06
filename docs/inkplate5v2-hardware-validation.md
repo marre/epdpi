@@ -297,3 +297,24 @@ was the largest measured cost. The next image packs the templates once
 per pass group, separately measuring the copy into the DMA buffer as
 `stage`. The timing run measured software boundaries and did not verify
 physical edge timing.
+
+## Prepacked monochrome dry waveform, 2026-12-06
+
+The `1590859` image completed all 38,160 rows in 4,174,387 us, down
+from 6,418,923 us with per-row packing. Pass times were 72,597–73,168 us.
+The staging phase took 290,400 us total (7.6 us per row) versus
+2,681,317 us (70.3 us per row) for the former packing phase.
+
+| Phase | Total (us) | Mean per row (us) | Maximum (us) |
+| --- | ---: | ---: | ---: |
+| Stage | 290,400 | 7.6 | 16 |
+| DMA/FIFO priming | 796,855 | 20.9 | 184 |
+| SPH/CKV hook to observed TX idle | 1,081,349 | 28.3 | 93 |
+| Reclaim | 278,656 | 7.3 | 51 |
+| Latch | 852,683 | 22.3 | 54 |
+
+Another 874,444 us fell outside the measured row phases. Bias was never
+requested. Shutdown readbacks passed with PWR_GOOD low and the clock
+gate off. The pinned HAL defaults to 80 MHz on ESP32. The 240 MHz dry
+image compares CPU overhead while using the same requested I2S rate
+and waveform.

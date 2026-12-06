@@ -82,6 +82,9 @@ jobs:
       - name: Build opt-in monochrome dry diagnostic
         working-directory: firmware/inkplate5v2-bringup
         run: bash build-prepared-row-check.sh mono-dry
+      - name: Build opt-in 240 MHz monochrome dry diagnostic
+        working-directory: firmware/inkplate5v2-bringup
+        run: bash build-prepared-row-check.sh mono-dry-240
       - name: Check ordinary read-only image still builds
         working-directory: firmware/inkplate5v2-diagnostic
         run: cargo build --release --target xtensa-esp32-none-elf -Zbuild-std=core,alloc

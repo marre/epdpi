@@ -143,7 +143,10 @@ fn wait_for_arm(rx: &mut esp_hal::uart::UartRx<'_, esp_hal::Blocking>, command: 
 
 #[main]
 fn main() -> ! {
-    let peripherals = esp_hal::init(esp_hal::Config::default());
+    let config = esp_hal::Config::default();
+    #[cfg(feature = "mono-dry-240")]
+    let config = config.with_cpu_clock(esp_hal::clock::CpuClock::_240MHz);
+    let peripherals = esp_hal::init(config);
 
     // Configure UART0 before logging so it cannot reset a pending snapshot.
     #[cfg(any(feature = "pmic-bias-check", feature = "board-row-check"))]
@@ -176,6 +179,11 @@ fn main() -> ! {
             esp_hal::system::reset_reason(),
         );
     }
+    #[cfg(feature = "mono-dry-check")]
+    esp_println::println!(
+        "CPU clock: {} MHz; requested I2S sample clock: 16 MHz.",
+        esp_hal::clock::cpu_clock().as_mhz(),
+    );
     #[cfg(feature = "prepared-row-check")]
     esp_println::println!("Prepared I2S start: DMA and FIFO before SPH/CKV; 1 ms priming deadline.");
     esp_println::println!("Before flashing, verify the original full-flash backup and ROM recovery.");

@@ -5,7 +5,8 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 case "${1:-row}" in
     row) feature=prepared-row-check; image=inkplate5v2-prepared-row-check.elf ;;
     mono-dry) feature=mono-dry-check; image=inkplate5v2-mono-dry-check.elf ;;
-    *) printf 'Usage: %s [row|mono-dry]\n' "$0" >&2; exit 2 ;;
+    mono-dry-240) feature=mono-dry-240; image=inkplate5v2-mono-dry-240.elf ;;
+    *) printf 'Usage: %s [row|mono-dry|mono-dry-240]\n' "$0" >&2; exit 2 ;;
 esac
 revision=7d89defe15b838fd0171f168c84c5d684748b65a
 upstream=https://github.com/esp-rs/esp-hal.git

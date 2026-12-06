@@ -125,6 +125,13 @@ checks, row bookkeeping and measurement overhead. These are elapsed
 times measured by the CPU; physical clock waveform and data order still
 require observation at the panel pins.
 
+To measure the effect of CPU speed, build with
+`bash build-prepared-row-check.sh mono-dry-240` and flash
+`target/inkplate5v2-mono-dry-240.elf`. Look for `CPU clock: 240 MHz`
+before arming with the same command. This variant uses the same 53 passes,
+prepacked rows, requested I2S sample rate and logic-only power path.
+Compare the timing block to the default 80 MHz run.
+
 ## Repeated low-voltage test
 
 Only after the read-only and single-cycle tests succeed, build and flash

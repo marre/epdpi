@@ -159,10 +159,13 @@ Copy `target/inkplate5v2-first-refresh.elf` to the flashing machine. At the
 | `ARM INVERT` | White–black over black–white |
 | `ARM DISPLAY DEMO` | Stockholm City departure board with an illustrated train and static example times |
 | `ARM GRAYSCALE` | Stockholm City in eight target shades with a labeled ramp from black (0) to white (7) |
+| `ARM CHRISTMAS` | Full-screen Christmas illustration with two tomtar, an oversized star and a fox in a scarf |
 
 ![Expected Stockholm City demo in grayscale](../../epdpi-esp/assets/inkplate-departures-gray.png)
 
-Both departure boards use 640 × 360 source images at 2× scale. Each selection runs
+[Preview the eight-tone Christmas image](../../epdpi-esp/assets/inkplate-christmas-gray.png).
+
+The illustrations use 640 × 360 source images at 2× scale. Each selection runs
 one full update and stops after shutdown, including on scan failure.
 Expect `PASS: 53 monochrome powered passes` or `PASS: 58 grayscale powered
 passes`. The grayscale mode uses the ED052TC4's nine drawing passes after

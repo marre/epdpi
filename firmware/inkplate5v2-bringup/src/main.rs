@@ -334,6 +334,7 @@ fn main() -> ! {
                 ("ARM INVERT", MonoPattern::InvertedCheckerboard),
                 ("ARM DISPLAY DEMO", MonoPattern::Departures),
                 ("ARM GRAYSCALE", MonoPattern::Grayscale),
+                ("ARM CHRISTMAS", MonoPattern::Christmas),
             ];
             let Some(pattern) = wait_for_arm(&mut arming_uart, &commands) else {
                 esp_println::println!("Arming cancelled. Halted.");
@@ -436,7 +437,7 @@ fn main() -> ! {
                     );
                     #[cfg(feature = "mono-first-refresh")]
                     let (kind, status) = {
-                        let kind = if matches!(pattern, epdpi_esp::inkplate5v2_bus::MonoPattern::Grayscale) {
+                        let kind = if pattern.is_grayscale() {
                             "grayscale powered"
                         } else {
                             "monochrome powered"

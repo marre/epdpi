@@ -35,6 +35,8 @@ const DEPARTURES: &[u8; PBM_HEADER.len() + DEMO_HEIGHT * DEMO_STRIDE] =
 const GRAY_STRIDE: usize = DEMO_WIDTH / 2;
 const GRAY_DEPARTURES: &[u8; DEMO_HEIGHT * GRAY_STRIDE] =
     include_bytes!("../../assets/inkplate-departures-gray.bin");
+const CHRISTMAS: &[u8; DEMO_HEIGHT * GRAY_STRIDE] =
+    include_bytes!("../../assets/inkplate-christmas-gray.bin");
 const GRAY_PHASES: usize = Ed052tc4::PASSES;
 
 /// Fixed target images supported by the one-shot panel diagnostic.
@@ -48,6 +50,15 @@ pub enum MonoPattern {
     Departures,
     /// Eight-level departure board with a labeled shade ramp.
     Grayscale,
+    /// Full-screen Christmas illustration in eight target shades.
+    Christmas,
+}
+
+impl MonoPattern {
+    /// Whether the image uses the full ED052TC4 grayscale waveform.
+    pub const fn is_grayscale(self) -> bool {
+        matches!(self, Self::Grayscale | Self::Christmas)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -95,10 +106,7 @@ const GRAY_DRIVE_BYTES: [[u8; 256]; GRAY_PHASES] = {
 };
 
 fn passes(pattern: MonoPattern) -> impl Iterator<Item = (Pass, usize)> {
-    let tail: &[(Pass, usize)] = match pattern {
-        MonoPattern::Grayscale => &GRAY_TAIL,
-        _ => &MONO_TAIL,
-    };
+    let tail: &[(Pass, usize)] = if pattern.is_grayscale() { &GRAY_TAIL } else { &MONO_TAIL };
     Ed052tc4::CLEAR_SEQUENCE.iter()
         .map(|&(code, repeat)| (Pass::Uniform(code as u8 * 0x55), repeat))
         .chain(tail.iter().copied())
@@ -112,7 +120,8 @@ impl Pass {
             Self::Uniform(code) => pixels.fill(code),
             Self::Gray { phase } => {
                 let start = (y / 2) * GRAY_STRIDE;
-                let image_row = &GRAY_DEPARTURES[start..start + GRAY_STRIDE];
+                let image = if pattern == MonoPattern::Christmas { CHRISTMAS } else { GRAY_DEPARTURES };
+                let image_row = &image[start..start + GRAY_STRIDE];
                 for (pixel, &shade_pair) in pixels.iter_mut().zip(image_row) {
                     *pixel = GRAY_DRIVE_BYTES[phase][usize::from(shade_pair)];
                 }
@@ -453,6 +462,21 @@ mod tests {
             assert_eq!(first, pass.row(MonoPattern::Grayscale, 1));
             assert_eq!(first[PIXEL_BYTES..], [0; 16]);
         }
+    }
+
+    #[test]
+    fn christmas_image_uses_eight_shades_and_the_grayscale_recipe() {
+        let mut shades = 0u16;
+        for &pair in CHRISTMAS {
+            shades |= (1 << (pair >> 4)) | (1 << (pair & 0x0f));
+        }
+        assert_eq!(shades, 0xff);
+        assert_eq!(passes(MonoPattern::Christmas).map(|(_, n)| n).sum::<usize>(), 58);
+        let pass = Pass::Gray { phase: 3 };
+        let row = pass.row(MonoPattern::Christmas, 264);
+        assert_eq!(row, pass.row(MonoPattern::Christmas, 265));
+        assert_ne!(row, pass.row(MonoPattern::Grayscale, 264));
+        assert_eq!(row[PIXEL_BYTES..], [0; 16]);
     }
 
     #[test]

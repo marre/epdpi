@@ -1505,14 +1505,16 @@ mod tests {
     #[cfg(feature = "inkplate-mono-refresh")]
     #[test]
     fn grayscale_refresh_completes_every_pass_and_shuts_down() {
-        let mut bus = bus();
-        let check = bus.check_mono_pattern(MonoPattern::Grayscale);
-        check.shutdown.unwrap();
-        let timing = check.scan.unwrap();
-        assert_eq!(timing.passes, 58);
-        assert_eq!(timing.row_timing.rows, 58 * INKPLATE5V2_ROWS);
-        assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
-        assert!(bus.tx.released);
+        for pattern in [MonoPattern::Grayscale, MonoPattern::Christmas] {
+            let mut bus = bus();
+            let check = bus.check_mono_pattern(pattern);
+            check.shutdown.unwrap();
+            let timing = check.scan.unwrap();
+            assert_eq!(timing.passes, 58);
+            assert_eq!(timing.row_timing.rows, 58 * INKPLATE5V2_ROWS);
+            assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
+            assert!(bus.tx.released);
+        }
     }
 
     #[cfg(feature = "inkplate-mono-refresh")]

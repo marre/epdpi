@@ -7,7 +7,7 @@ use esp_hal::Blocking;
 use esp_hal::dma::{DmaError, DmaTxBuf};
 use esp_hal::i2s::parallel::I2sParallel;
 use esp_hal::i2s::parallel::I2sParallelTransfer;
-#[cfg(feature = "inkplate-prepared-start")]
+#[cfg(all(feature = "inkplate-prepared-start", not(feature = "inkplate-direct-i2s")))]
 use esp_hal::i2s::parallel::I2sParallelStartError;
 use esp_hal::time::{Duration, Instant};
 
@@ -191,7 +191,7 @@ impl Esp32I2sTx {
         )
     }
 
-    #[cfg(feature = "inkplate-prepared-start")]
+    #[cfg(all(feature = "inkplate-prepared-start", not(feature = "inkplate-direct-i2s")))]
     pub(crate) fn send_prepared_with_start<E>(
         &mut self,
         before_start: impl FnOnce() -> Result<(), E>,
@@ -263,7 +263,7 @@ impl Esp32I2sTx {
                 // be addressed before enabling HV on a real panel.
                 let start = Instant::now();
                 loop {
-                    #[cfg(feature = "inkplate-prepared-start")]
+                    #[cfg(all(feature = "inkplate-prepared-start", not(feature = "inkplate-direct-i2s")))]
                     if on_dma_eof.is_some() && transfer.is_dma_done()
                         && let Some(callback) = on_dma_eof.take()
                         && let Err(error) = callback()

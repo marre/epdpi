@@ -5,13 +5,20 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 case "${1:-row}" in
     row) feature=prepared-row-check; image=inkplate5v2-prepared-row-check.elf ;;
     clock-probe) feature=clock-probe; image=inkplate5v2-clock-probe.elf ;;
+    direct-clock-probe) feature=direct-clock-probe; image=inkplate5v2-direct-clock-probe.elf ;;
     mono-dry) feature=mono-dry-check; image=inkplate5v2-mono-dry-check.elf ;;
     mono-dry-240) feature=mono-dry-240; image=inkplate5v2-mono-dry-240.elf ;;
     mono-first-refresh) feature=mono-first-refresh; image=inkplate5v2-first-refresh.elf ;;
     library-refresh) feature=library-refresh; image=inkplate5v2-library-christmas.elf ;;
     comparison-refresh) feature=comparison-refresh; image=inkplate5v2-image-comparison.elf ;;
-    *) printf 'Usage: %s [row|clock-probe|mono-dry|mono-dry-240|mono-first-refresh|library-refresh|comparison-refresh]\n' "$0" >&2; exit 2 ;;
+    *) printf 'Usage: %s [row|clock-probe|direct-clock-probe|mono-dry|mono-dry-240|mono-first-refresh|library-refresh|comparison-refresh]\n' "$0" >&2; exit 2 ;;
 esac
+if [[ "$feature" == direct-clock-probe ]]; then
+    cargo +esp build --release --features "$feature" \
+        --bin inkplate5v2-bringup --target xtensa-esp32-none-elf -Zbuild-std=core,alloc
+    cp target/xtensa-esp32-none-elf/release/inkplate5v2-bringup "target/$image"
+    exit 0
+fi
 revision=7d89defe15b838fd0171f168c84c5d684748b65a
 upstream=https://github.com/esp-rs/esp-hal.git
 checkout=$(mktemp -d /tmp/inkplate-esp-hal.XXXXXXXX)

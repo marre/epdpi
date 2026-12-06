@@ -14,6 +14,7 @@ use esp_hal::{
 use super::I2sTxError;
 use crate::inkplate5v2_bus::BoardRowStartError;
 
+#[cfg(not(feature = "inkplate-direct-i2s"))]
 pub(crate) fn configure() {
     let regs = I2S1::regs();
     regs.conf().modify(|_, w| {
@@ -22,6 +23,74 @@ pub(crate) fn configure() {
     });
     regs.fifo_conf().modify(|_, w| unsafe { w.tx_data_num().bits(1) });
     regs.conf1().modify(|_, w| w.tx_stop_en().clear_bit());
+}
+
+// Soldered InkplateLibrary 11.2.2 UtilI2S::I2SInit (LGPL-3.0).
+// The HAL still owns/enables I2S1 and its DMA channel. Override its parallel
+// data-path configuration with the vendor profile while the pads are detached.
+// Preserve the HAL clock-enable bit and FIFO power domain.
+#[cfg(feature = "inkplate-direct-i2s")]
+pub(crate) fn configure() {
+    stop();
+    let regs = I2S1::regs();
+    regs.conf().modify(|_, w| {
+        w.rx_fifo_reset().set_bit();
+        w.tx_fifo_reset().set_bit()
+    });
+    regs.conf().modify(|_, w| {
+        w.rx_fifo_reset().clear_bit();
+        w.tx_fifo_reset().clear_bit()
+    });
+    regs.lc_conf().modify(|_, w| {
+        w.in_rst().set_bit();
+        w.out_rst().set_bit()
+    });
+    regs.lc_conf().modify(|_, w| {
+        w.in_rst().clear_bit();
+        w.out_rst().clear_bit()
+    });
+    regs.conf().modify(|_, w| {
+        w.rx_reset().set_bit();
+        w.tx_reset().set_bit()
+    });
+    regs.conf().write(|w| unsafe { w.bits(0) });
+    regs.conf2().write(|w| {
+        w.lcd_en().set_bit();
+        w.lcd_tx_wrx2_en().set_bit();
+        w.lcd_tx_sdx2_en().clear_bit()
+    });
+    regs.sample_rate_conf().write(|w| unsafe {
+        w.rx_bits_mod().bits(8);
+        w.tx_bits_mod().bits(8);
+        w.rx_bck_div_num().bits(2);
+        w.tx_bck_div_num().bits(2)
+    });
+    // 160 MHz PLL / 5 / 2 = 16 MHz BCK. The vendor defaults to divider 5.
+    regs.clkm_conf().modify(|_, w| unsafe {
+        w.clka_ena().clear_bit();
+        w.clkm_div_b().bits(0);
+        w.clkm_div_a().bits(1);
+        w.clkm_div_num().bits(5)
+    });
+    regs.fifo_conf().write(|w| unsafe {
+        w.rx_fifo_mod_force_en().set_bit();
+        w.tx_fifo_mod_force_en().set_bit();
+        w.rx_fifo_mod().bits(0);
+        w.tx_fifo_mod().bits(1);
+        w.rx_data_num().bits(1);
+        w.tx_data_num().bits(1);
+        w.dscr_en().set_bit()
+    });
+    regs.conf1().write(|w| {
+        w.tx_stop_en().clear_bit();
+        w.rx_pcm_bypass().clear_bit();
+        w.tx_pcm_bypass().set_bit()
+    });
+    regs.conf_chan().write(|w| unsafe {
+        w.tx_chan_mod().bits(1);
+        w.rx_chan_mod().bits(1)
+    });
+    regs.timing().write(|w| unsafe { w.bits(0) });
 }
 
 pub(crate) fn stop() {

@@ -104,6 +104,26 @@ Check for the `Prepared I2S start` banner before entering `ARM BOARD ROW`.
 A pass confirms completion and shutdown; serial output cannot establish
 the physical SPH-to-clock timing.
 
+### Unpatched direct I2S probe
+
+Build with `bash build-prepared-row-check.sh direct-clock-probe` and flash
+`target/inkplate5v2-direct-clock-probe.elf` using the existing recovery
+procedure. This build uses the pinned **unmodified** esp-hal. It accepts
+only `ARM PROBE REFERENCE`, runs one row with panel bias and OE off,
+and prints the same pad counts plus I2S1 register values sampled after the
+latch. No powered refresh feature can be combined with this experiment.
+
+The dedicated sender owns FIFO reset, DMA descriptor linking, TX start
+and EOF handling. The initialization profile follows Soldered's LCD
+mode, divider 5/2, FIFO threshold 1 and channel configuration. HAL
+peripheral ownership, clock enabling and DMA allocation are retained.
+The existing patched clock-probe build remains available for comparison.
+
+Compare the results with the vendor probe using the same measurement
+window. Register readback and pad counts are necessary but do not prove
+electrical equivalence at the panel. Do not energize the display using
+this transport until the logic-only results have been reviewed.
+
 ### One-row GPIO pulse probe
 
 Build with `bash build-prepared-row-check.sh clock-probe` and flash

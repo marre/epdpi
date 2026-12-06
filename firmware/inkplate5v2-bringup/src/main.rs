@@ -252,8 +252,10 @@ fn main() -> ! {
         "CPU clock: {} MHz; requested I2S sample clock: 16 MHz.",
         esp_hal::clock::cpu_clock().as_mhz(),
     );
-    #[cfg(feature = "prepared-row-check")]
+    #[cfg(all(feature = "prepared-row-check", not(feature = "direct-clock-probe")))]
     esp_println::println!("Prepared I2S start: DMA and FIFO before SPH/CKV; 1 ms priming deadline.");
+    #[cfg(feature = "direct-clock-probe")]
+    esp_println::println!("Direct I2S: vendor configuration and DMA EOF, unpatched HAL; logic only.");
     esp_println::println!("Before flashing, verify the original full-flash backup and ROM recovery.");
 
     let i2c = match I2c::new(peripherals.I2C0, I2cConfig::default()
@@ -446,6 +448,9 @@ fn main() -> ! {
         #[cfg(feature = "clock-probe")]
         let probe_mode = {
             use clock_probe::ProbeMode;
+            #[cfg(feature = "direct-clock-probe")]
+            let commands = [("ARM PROBE REFERENCE", ProbeMode::Reference)];
+            #[cfg(not(feature = "direct-clock-probe"))]
             let commands = [
                 ("ARM PROBE WS", ProbeMode::Ws),
                 ("ARM PROBE BCK", ProbeMode::Bck),
@@ -783,13 +788,37 @@ fn main() -> ! {
             #[cfg(not(feature = "clock-probe"))]
             row[..INKPLATE5V2_ROW_BYTES - 16].fill(0x5a);
             #[cfg(feature = "clock-probe")]
-            let result = bus.check_board_row_captured(&row, || capture.stop());
+            let (result, register_snapshot) = {
+                let mut registers = None;
+                let result = bus.check_board_row_captured(&row, || {
+                    capture.stop();
+                    let regs = esp_hal::peripherals::I2S1::regs();
+                    registers = Some([
+                        regs.conf().read().bits(), regs.conf2().read().bits(),
+                        regs.sample_rate_conf().read().bits(), regs.clkm_conf().read().bits(),
+                        regs.fifo_conf().read().bits(), regs.conf1().read().bits(),
+                        regs.conf_chan().read().bits(), regs.timing().read().bits(),
+                        regs.lc_conf().read().bits(), regs.out_link().read().bits(),
+                    ]);
+                });
+                (result, registers)
+            };
             #[cfg(not(feature = "clock-probe"))]
             let result = bus.check_board_row(&row);
             let final_snapshot = bus.inspect();
             watchdog.disable();
             #[cfg(feature = "clock-probe")]
-            capture.report(probe_mode);
+            {
+                capture.report(probe_mode);
+                if let Some(registers) = register_snapshot {
+                    for (name, value) in [
+                        "CONF", "CONF2", "SAMPLE_RATE_CONF", "CLKM_CONF", "FIFO_CONF",
+                        "CONF1", "CONF_CHAN", "TIMING", "LC_CONF", "OUT_LINK",
+                    ].into_iter().zip(registers) {
+                        esp_println::println!("I2S1 {name}=0x{value:08X}");
+                    }
+                }
+            }
             match &final_snapshot {
                 Ok(snapshot) => log_snapshot(*snapshot),
                 Err(error) => esp_println::println!("Final PCAL readback failed: {error:?}"),

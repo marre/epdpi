@@ -130,3 +130,6 @@ pub use hardware::{Esp32I2sTx, I2sTxError};
 
 #[cfg(all(feature = "esp32", feature = "inkplate-clock-probe"))]
 pub(crate) mod reference_row;
+
+#[cfg(all(feature = "inkplate-direct-i2s", any(feature = "inkplate-bias-diagnostic", feature = "inkplate-mono-dry")))]
+compile_error!("inkplate-direct-i2s is restricted to the one-row logic-only probe");

@@ -312,7 +312,10 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
         if !self.armed {
             return Err(Self::Error::Unprepared);
         }
-        self.tx.send_prepared_inkplate5v2_scanline().await
+        #[cfg(not(feature = "inkplate-direct-i2s"))]
+        { self.tx.send_prepared_inkplate5v2_scanline().await }
+        #[cfg(feature = "inkplate-direct-i2s")]
+        { Err(Self::Error::Unprepared) }
     }
 
     #[cfg(feature = "inkplate-prepared-start")]
@@ -329,7 +332,14 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
         if self.reference_row {
             return self.tx.send_reference_row(before_start, on_dma_eof);
         }
-        self.tx.send_prepared_with_start(before_start, on_dma_eof, on_idle)
+        #[cfg(not(feature = "inkplate-direct-i2s"))]
+        { self.tx.send_prepared_with_start(before_start, on_dma_eof, on_idle) }
+        #[cfg(feature = "inkplate-direct-i2s")]
+        {
+            // No fallback to a HAL transaction in the unpatched probe.
+            let _ = (before_start, on_dma_eof, on_idle);
+            Err(BoardRowStartError::Dma(Self::Error::Unprepared))
+        }
     }
 }
 

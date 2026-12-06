@@ -18,6 +18,7 @@ required-features = ["dma-check"]
 
 [features]
 default = []
+library-refresh = ["prepared-row-check", "dep:epdpi", "epdpi-esp/inkplate-full-refresh"]
 dma-check = []
 board-row-check = ["epdpi-esp/inkplate-row-diagnostic"]
 prepared-row-check = ["board-row-check", "epdpi-esp/inkplate-prepared-start"]
@@ -31,6 +32,7 @@ pmic-logic-check = []
 pmic-bias-check = ["epdpi-esp/inkplate-bias-diagnostic"]
 
 [dependencies]
+epdpi = { path = "../../epdpi", optional = true, default-features = false, features = ["blocking"] }
 epdpi-esp = { path = "../../epdpi-esp", default-features = false, features = ["blocking", "esp32"] }
 esp-hal = { git = "https://github.com/esp-rs/esp-hal.git", rev = "7d89defe15b838fd0171f168c84c5d684748b65a", features = ["esp32", "unstable"] }
 esp-println = { git = "https://github.com/esp-rs/esp-hal.git", rev = "7d89defe15b838fd0171f168c84c5d684748b65a", default-features = false, features = ["esp32", "uart"] }

@@ -39,6 +39,7 @@ inkplate-row-diagnostic = ["blocking"]
 inkplate-prepared-start = ["inkplate-row-diagnostic"]
 inkplate-mono-dry = ["inkplate-prepared-start"]
 inkplate-mono-refresh = ["inkplate-mono-dry", "inkplate-bias-diagnostic"]
+inkplate-full-refresh = ["inkplate-prepared-start", "inkplate-bias-diagnostic"]
 defmt = ["dep:defmt", "epdpi/defmt"]
 # Classic ESP32 I2S1 8-bit parallel DMA transmitter.
 esp32 = ["dep:esp-hal", "esp-hal/esp32"]

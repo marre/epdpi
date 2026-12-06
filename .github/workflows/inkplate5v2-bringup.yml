@@ -96,6 +96,11 @@ jobs:
       - name: Build opt-in one-shot powered refresh
         working-directory: firmware/inkplate5v2-bringup
         run: bash build-prepared-row-check.sh mono-first-refresh
+      - name: Test full refresh through EpdDisplay with simulated hardware
+        run: cargo +stable test -p epdpi-esp --features inkplate-full-refresh
+      - name: Build the epdpi Christmas framebuffer example
+        working-directory: firmware/inkplate5v2-bringup
+        run: bash build-prepared-row-check.sh library-refresh
       - name: Check ordinary read-only image still builds
         working-directory: firmware/inkplate5v2-diagnostic
         run: cargo build --release --target xtensa-esp32-none-elf -Zbuild-std=core,alloc

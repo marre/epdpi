@@ -9,6 +9,9 @@
 #![no_std]
 #![no_main]
 
+#[cfg(feature = "library-refresh")]
+mod epdpi_example;
+
 use esp_backtrace as _;
 use epdpi_esp::inkplate5v2_power::{ExpanderSnapshot, Inkplate5v2Power};
 use esp_hal::{
@@ -24,6 +27,7 @@ use epdpi_esp::inkplate5v2_bus::{Inkplate5v2Bus, Inkplate5v2DirectPins, Inkplate
 use epdpi_esp::inkplate5v2_power::PmicSnapshot;
 
 #[cfg(any(
+    all(feature = "library-refresh", feature = "mono-dry-check"),
     all(feature = "low-voltage-prep", feature = "pmic-standby-check"),
     all(feature = "low-voltage-prep", feature = "pmic-logic-check"),
     all(feature = "pmic-standby-check", feature = "pmic-logic-check"),
@@ -152,7 +156,7 @@ fn wait_for_arm<T: Copy>(
 #[main]
 fn main() -> ! {
     let config = esp_hal::Config::default();
-    #[cfg(feature = "mono-dry-240")]
+    #[cfg(any(feature = "mono-dry-240", feature = "library-refresh"))]
     let config = config.with_cpu_clock(esp_hal::clock::CpuClock::_240MHz);
     let peripherals = esp_hal::init(config);
 
@@ -177,7 +181,9 @@ fn main() -> ! {
     esp_println::println!("Display scanning DISABLED; experimental panel bias diagnostic.");
     #[cfg(feature = "board-row-check")]
     {
-        let mode = if cfg!(feature = "mono-first-refresh") {
+        let mode = if cfg!(feature = "library-refresh") {
+            "EPDPI FRAMEBUFFER CHRISTMAS EXAMPLE"
+        } else if cfg!(feature = "mono-first-refresh") {
             "EXPERIMENTAL ONE-SHOT PANEL REFRESH"
         } else if cfg!(feature = "mono-dry-check") {
             "MONOCHROME DRY RUN, 53 PASSES; LOGIC SUPPLY ONLY; OE OFF"
@@ -189,7 +195,7 @@ fn main() -> ! {
             esp_hal::system::reset_reason(),
         );
     }
-    #[cfg(feature = "mono-dry-check")]
+    #[cfg(any(feature = "mono-dry-check", feature = "library-refresh"))]
     esp_println::println!(
         "CPU clock: {} MHz; requested I2S sample clock: 16 MHz.",
         esp_hal::clock::cpu_clock().as_mhz(),
@@ -344,6 +350,14 @@ fn main() -> ! {
             pattern
         };
 
+        #[cfg(feature = "library-refresh")]
+        let mut psram = esp_hal::psram::Psram::new(peripherals.PSRAM, Default::default());
+        #[cfg(feature = "library-refresh")]
+        let Some((frame, previous)) = epdpi_example::christmas_buffers(&mut psram) else {
+            esp_println::println!("PSRAM unavailable or too small for both framebuffers. Halted.");
+            halt();
+        };
+
         #[cfg(feature = "board-row-check")]
         let mut watchdog = {
             use esp_hal::timer::timg::{MwdtStage, TimerGroup};
@@ -351,7 +365,9 @@ fn main() -> ! {
             let timeout = Duration::from_secs(8);
             #[cfg(not(feature = "mono-first-refresh"))]
             let timeout = {
-                let (command, timeout) = if cfg!(feature = "mono-dry-check") {
+                let (command, timeout) = if cfg!(feature = "library-refresh") {
+                    ("ARM LIBRARY CHRISTMAS", Duration::from_secs(10))
+                } else if cfg!(feature = "mono-dry-check") {
                     ("ARM MONO DRY RUN", Duration::from_secs(30))
                 } else {
                     ("ARM BOARD ROW", Duration::from_secs(2))
@@ -360,7 +376,11 @@ fn main() -> ! {
                     esp_println::println!("Arming cancelled. Halted.");
                     halt();
                 }
-                esp_println::println!("Starting logic-only scan diagnostic.");
+                if cfg!(feature = "library-refresh") {
+                    esp_println::println!("Starting armed EpdDisplay refresh.");
+                } else {
+                    esp_println::println!("Starting logic-only scan diagnostic.");
+                }
                 timeout
             };
             let mut watchdog = TimerGroup::new(peripherals.TIMG0).wdt;
@@ -395,7 +415,40 @@ fn main() -> ! {
             }
         };
         let tx = Inkplate5v2Tx::new(peripherals.I2S1, peripherals.DMA_I2S1, tx_buffer, pixel_pins);
-        let mut bus = Inkplate5v2Bus::new(tx, power, pins);
+        let bus = Inkplate5v2Bus::new(tx, power, pins);
+        #[cfg(not(feature = "library-refresh"))]
+        let mut bus = bus;
+
+        #[cfg(feature = "library-refresh")]
+        {
+            let Some((mut bus, passed)) = epdpi_example::refresh_christmas(
+                bus.with_full_refresh(),
+                frame,
+                previous,
+            ) else {
+                watchdog.disable();
+                halt();
+            };
+            let final_snapshot = bus.inspect();
+            watchdog.disable();
+            match final_snapshot {
+                Ok(snapshot) => {
+                    log_snapshot(snapshot);
+                    if passed && !snapshot.pgood_pin_high() && !snapshot.clock_enabled()
+                        && bus.power().pmic_fault_snapshot().awake_off_verified
+                    {
+                        esp_println::println!("PASS: EpdDisplay Christmas refresh; shutdown verified.");
+                    } else {
+                        esp_println::println!("FAIL: EpdDisplay refresh or shutdown verification.");
+                    }
+                }
+                Err(error) => esp_println::println!("FAIL: final shutdown readback: {error:?}"),
+            }
+            if !passed {
+                esp_println::println!("PMIC fault evidence: {:?}", bus.power().pmic_fault_snapshot());
+            }
+            halt();
+        }
 
         #[cfg(feature = "mono-dry-check")]
         {
@@ -460,7 +513,7 @@ fn main() -> ! {
             halt();
         }
 
-        #[cfg(all(feature = "board-row-check", not(feature = "mono-dry-check")))]
+        #[cfg(all(feature = "board-row-check", not(any(feature = "mono-dry-check", feature = "library-refresh"))))]
         {
             use epdpi_esp::inkplate5v2_bus::INKPLATE5V2_ROW_BYTES;
             let mut row = [0; INKPLATE5V2_ROW_BYTES];

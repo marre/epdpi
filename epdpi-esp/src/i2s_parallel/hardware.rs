@@ -57,6 +57,8 @@ pub struct Esp32I2sTx {
     buffer: Option<DmaTxBuf>,
     /// True only after the next DMA row was fully packed and sized.
     prepared: bool,
+    #[cfg(feature = "inkplate-full-refresh")]
+    last_inkplate_row: Option<[u8; crate::inkplate5v2_bus::INKPLATE5V2_ROW_BYTES]>,
 }
 
 impl Esp32I2sTx {
@@ -66,6 +68,8 @@ impl Esp32I2sTx {
             i2s: Some(i2s),
             buffer: Some(buffer),
             prepared: false,
+            #[cfg(feature = "inkplate-full-refresh")]
+            last_inkplate_row: None,
         }
     }
 
@@ -108,7 +112,19 @@ impl Esp32I2sTx {
         &mut self,
         line: &[u8],
     ) -> Result<(), I2sTxError> {
-        self.prepare_with_packer(line, pack_inkplate5v2_scanline)
+        #[cfg(feature = "inkplate-full-refresh")]
+        if self.i2s.is_some() && self.buffer.is_some()
+            && self.last_inkplate_row.as_ref().is_some_and(|last| last.as_slice() == line)
+        {
+            // The returned TX buffer still holds this row. DMA re-prepares
+            // its descriptors at the next start, even when the bytes match.
+            self.prepared = true;
+            return Ok(());
+        }
+        self.prepare_with_packer(line, pack_inkplate5v2_scanline)?;
+        #[cfg(feature = "inkplate-full-refresh")]
+        { self.last_inkplate_row = line.try_into().ok(); }
+        Ok(())
     }
 
     /// Start a previously prepared row. DMA setup and start still happen
@@ -145,6 +161,8 @@ impl Esp32I2sTx {
     ) -> Result<(), I2sTxError> {
         // A failed prepare must never leave the previous row armed.
         self.prepared = false;
+        #[cfg(feature = "inkplate-full-refresh")]
+        { self.last_inkplate_row = None; }
         if self.i2s.is_none() {
             return Err(I2sTxError::Lost);
         }

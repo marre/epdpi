@@ -3,12 +3,12 @@
 //!
 //! # Bring-up lock
 //!
-//! This driver is **deliberately locked**: `set_power(true)` returns
+//! Ordinary construction leaves panel power locked: `set_power(true)` returns
 //! `HardwareNotValidated` before any panel signals are clocked. The
 //! underlying PMIC controller's high-voltage `enable` remains crate-private.
-//! We have not measured the I2S1 `tx_right_first` difference versus Soldered
-//! or verified rail/clock timing on a physical Inkplate 5 Gen 2.
-//! Do not use this as a working display driver yet.
+//! The `inkplate-full-refresh` feature and explicit `with_full_refresh()`
+//! opt in to the supervised library path. The current build requires the
+//! prepared-start HAL patch used by the board firmware.
 //!
 //! `prepare_low_voltage()` is a separate, explicit operation that sets
 //! CKV/SPH/LE idle levels, reads PMIC standby registers with off indicators
@@ -282,8 +282,11 @@ pub enum Inkplate5v2BusError<I2C, GPIO, DMA> {
     NotPowered,
     /// A previous error leaves the board state uncertain.
     Faulted,
-    /// The one-shot monochrome scan exceeded its time budget.
-    #[cfg(feature = "inkplate-mono-refresh")]
+    /// A refresh power session is already active.
+    #[cfg(feature = "inkplate-full-refresh")]
+    AlreadyPowered,
+    /// The diagnostic or full refresh exceeded its time budget.
+    #[cfg(any(feature = "inkplate-mono-refresh", feature = "inkplate-full-refresh"))]
     ScanTimedOut,
     /// Physical driver enable is locked pending hardware validation.
     HardwareNotValidated,
@@ -317,6 +320,10 @@ pub struct Inkplate5v2Bus<TX, I2C, DELAY, P> {
     frame_open: bool,
     row_pending: bool,
     completed_rows: usize,
+    #[cfg(feature = "inkplate-full-refresh")]
+    full_refresh_enabled: bool,
+    #[cfg(feature = "inkplate-full-refresh")]
+    scan_deadline_us: Option<u64>,
     #[cfg(feature = "inkplate-mono-dry")]
     mono_row_timing: MonoRowTiming,
     #[cfg(feature = "inkplate-mono-dry")]
@@ -342,11 +349,26 @@ impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
             frame_open: false,
             row_pending: false,
             completed_rows: 0,
+            #[cfg(feature = "inkplate-full-refresh")]
+            full_refresh_enabled: false,
+            #[cfg(feature = "inkplate-full-refresh")]
+            scan_deadline_us: None,
             #[cfg(feature = "inkplate-mono-dry")]
             mono_row_timing: MonoRowTiming::default(),
             #[cfg(feature = "inkplate-mono-dry")]
             mono_row_stamps: [0; 5],
         }
+    }
+
+    /// Opt in to powered full refreshes through the normal `EpdParallelBus` API.
+    ///
+    /// Call after the board's boot preflight, with the tested prepared-start
+    /// HAL in use. The caller must supervise the operation with a watchdog
+    /// and provide exclusive control of the board's peripherals.
+    #[cfg(feature = "inkplate-full-refresh")]
+    pub fn with_full_refresh(mut self) -> Self {
+        self.full_refresh_enabled = true;
+        self
     }
 
     /// Access the PMIC / expander for read-only inspection.
@@ -546,6 +568,34 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         self.pins.sph.set_high().map_err(Inkplate5v2BusError::Gpio)
     }
 
+    #[cfg(any(feature = "inkplate-mono-refresh", feature = "inkplate-full-refresh"))]
+    async fn prepare_powered_refresh(&mut self) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
+        self.prepare_logic_row_diagnostic().await?;
+        self.power.prepare_bias_power_good().await.map_err(Inkplate5v2BusError::Power)?;
+        self.power.ramp_after_logic(true).await.map_err(Inkplate5v2BusError::Power)?;
+        Ok(())
+    }
+
+    #[cfg(feature = "inkplate-full-refresh")]
+    async fn begin_full_refresh(&mut self) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
+        if self.faulted {
+            return Err(Inkplate5v2BusError::Faulted);
+        }
+        if self.scan_deadline_us.is_some() {
+            return Err(Inkplate5v2BusError::AlreadyPowered);
+        }
+        if let Err(error) = self.prepare_powered_refresh().await {
+            if self.power.state() != PowerState::Uninitialized {
+                self.emergency_off().await;
+            }
+            return Err(error);
+        }
+        // Give the general framebuffer path extra margin over the 2.85 s
+        // fixed-image run. This bounds the operation, not the waveform.
+        self.scan_deadline_us = Some(self.power.now_us().saturating_add(6_000_000));
+        Ok(())
+    }
+
     /// Shut down prepared panel GPIOs and request PMIC off. This is also
     /// available to the HV-locked low-voltage diagnostic firmware.
     pub async fn shutdown_panel(&mut self) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
@@ -581,7 +631,11 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         &mut self,
         emergency: bool,
     ) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
-        self.shutdown_inner(emergency, false).await
+        #[cfg(feature = "inkplate-full-refresh")]
+        let restore_pgood = self.full_refresh_enabled;
+        #[cfg(not(feature = "inkplate-full-refresh"))]
+        let restore_pgood = false;
+        self.shutdown_inner(emergency, restore_pgood).await
     }
 
     async fn shutdown_inner(
@@ -590,6 +644,8 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         #[cfg_attr(not(feature = "inkplate-bias-diagnostic"), allow(unused_variables))]
         bias_check: bool,
     ) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
+        #[cfg(feature = "inkplate-full-refresh")]
+        { self.scan_deadline_us = None; }
         let previously_faulted = self.faulted;
         self.faulted = true;
         if self.io_released {
@@ -692,6 +748,11 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         }
         if self.io_released || self.power.state() != PowerState::On {
             return Err(Inkplate5v2BusError::NotPowered);
+        }
+        #[cfg(feature = "inkplate-full-refresh")]
+        if self.scan_deadline_us.is_some_and(|deadline| self.power.now_us() >= deadline) {
+            self.emergency_off().await;
+            return Err(Inkplate5v2BusError::ScanTimedOut);
         }
         Ok(())
     }
@@ -840,8 +901,10 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
 
     async fn set_power(&mut self, on: bool) -> Result<(), Self::Error> {
         if on {
-            // Intentionally deny all HV activation. The implementation is
-            // ready for electrical validation but NOT an approved panel bus.
+            #[cfg(feature = "inkplate-full-refresh")]
+            if self.full_refresh_enabled {
+                return self.begin_full_refresh().await;
+            }
             return Err(Inkplate5v2BusError::HardwareNotValidated);
         }
         if self.power.state() == PowerState::Uninitialized {
@@ -1458,6 +1521,56 @@ mod tests {
                 assert!(matches!(value, 0 | 0x20));
             }
         }
+    }
+
+    #[cfg(feature = "inkplate-full-refresh")]
+    #[test]
+    fn epdpi_quality_refresh_runs_complete_frames_twice_and_releases_the_panel() {
+        use epdpi::{Ed052tc4, EpdDisplayBuilder, EpdFrameBuffer, EpdPanel, RefreshMode};
+        let mut i2c = FakeI2c::fresh();
+        i2c.pgood_requires_pullup = true;
+        i2c.pgood_releases_in_sleep = true;
+        let bus = bus_with_i2c(i2c).with_full_refresh();
+        let mut current = std::vec![0; Ed052tc4::FB_BYTES];
+        let mut previous = std::vec![0; Ed052tc4::FB_BYTES];
+        let mut line = [0; INKPLATE5V2_ROW_BYTES];
+        let mut fb = EpdFrameBuffer::<Ed052tc4>::new(&mut current).unwrap();
+        let mut display = EpdDisplayBuilder::<Ed052tc4>::new()
+            .build(bus, &mut previous, &mut line).unwrap();
+        for shade in [2, 12] {
+            fb.fill(shade);
+            display.refresh(&fb, RefreshMode::Quality16).unwrap();
+        }
+        let mut bus = display.release();
+        assert_eq!(previous, fb.as_bytes());
+        assert_eq!(bus.tx.transmissions, 2 * 58 * INKPLATE5V2_ROWS);
+        assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
+        let snapshot = bus.inspect().unwrap();
+        assert!(!snapshot.pgood_pin_high());
+        assert!(!snapshot.clock_enabled());
+        let (tx, power, pins) = bus.release();
+        assert!(tx.released && pins.ckv.released && pins.sph.released && pins.le.released);
+        let (i2c, _) = power.release();
+        assert_eq!(i2c.pmic_enable, 0);
+        assert_eq!(i2c.regs0[0x46] & 0x80, 0);
+    }
+
+    #[cfg(feature = "inkplate-full-refresh")]
+    #[test]
+    fn full_refresh_deadline_turns_power_off_and_latches_fault() {
+        let mut bus = bus().with_full_refresh();
+        bus.set_power(true).unwrap();
+        bus.start_frame().unwrap();
+        bus.scan_deadline_us = Some(bus.power.now_us());
+
+        let result = bus.write_scanline(&[0; INKPLATE5V2_ROW_BYTES]);
+        assert!(matches!(result, Err(Inkplate5v2BusError::ScanTimedOut)));
+        assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
+        assert!(bus.tx.released);
+        assert!(matches!(bus.set_power(true), Err(Inkplate5v2BusError::Faulted)));
+        let (_, power, _) = bus.release();
+        let (i2c, _) = power.release();
+        assert_eq!(i2c.pmic_enable, 0);
     }
 
     #[cfg(feature = "inkplate-mono-refresh")]

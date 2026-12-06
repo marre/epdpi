@@ -583,7 +583,7 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
         Ok(())
     }
 
-    #[cfg(feature = "inkplate-mono-dry")]
+    #[cfg(any(feature = "inkplate-mono-dry", feature = "inkplate-full-refresh"))]
     pub(crate) fn now_us(&self) -> u64 {
         self.delay.now_us()
     }

@@ -308,9 +308,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
 
     #[cfg(feature = "inkplate-mono-refresh")]
     fn run_mono_refresh(&mut self, pattern: MonoPattern) -> ScanResult<I2C::Error, P::Error, TX::Error> {
-        self.prepare_logic_row_diagnostic()?;
-        self.power.prepare_bias_power_good().map_err(Inkplate5v2BusError::Power)?;
-        self.power.ramp_after_logic(true).map_err(Inkplate5v2BusError::Power)?;
+        self.prepare_powered_refresh()?;
         self.scan_mono(true, pattern)
     }
 

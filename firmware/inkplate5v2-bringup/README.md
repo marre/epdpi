@@ -172,8 +172,33 @@ passes`. The grayscale mode uses the ED052TC4's nine drawing passes after
 the same 48 conditioning passes, followed by one uniform skip pass.
 Reset the ESP32 to choose another image. Report the actual image and complete serial output even
 if the image is blank. If shutdown is unverified, remove board power and
-capture the error before another attempt. The general display API still
-denies power-on.
+capture the error before another attempt. The diagnostic uses the general
+display API's default power lock.
+
+## Christmas through the epdpi library
+
+The `library-refresh` build draws the same Christmas artwork into a
+full-resolution `EpdFrameBuffer<Ed052tc4>`. The current Gray4 framebuffer
+and the previous-image buffer passed to `EpdDisplayBuilder` are both in
+the WROVER-E's PSRAM. Its row buffer and DMA allocation stay in internal
+memory. `EpdDisplay::refresh(..., RefreshMode::Quality16)` produces the
+panel's full conditioning sequence, nine eight-shade drawing phases
+and final skip pass, then shuts down the panel through the bus.
+
+```sh
+bash build-prepared-row-check.sh library-refresh
+```
+
+Flash `target/inkplate5v2-library-christmas.elf` and wait for
+`EPDPI FRAMEBUFFER CHRISTMAS EXAMPLE`. Send `ARM LIBRARY CHRISTMAS`
+once. Expect the same rendered scene and
+`PASS: EpdDisplay Christmas refresh; shutdown verified.`
+
+The opt-in `inkplate-full-refresh` bus path needs the same prepared-start
+HAL patch as the diagnostics. The example starts a watchdog after the
+serial command and performs a single refresh. The previous buffer starts
+white and the full `Quality16` refresh performs its own conditioning,
+independent of what was previously displayed.
 
 ## Repeated low-voltage test
 

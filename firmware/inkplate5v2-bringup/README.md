@@ -219,6 +219,13 @@ one-shot image choices for the first 60 seconds after boot:
 | `ARM LIBRARY CHRISTMAS` | `EpdDisplay::refresh(Quality16)` | Christmas illustration |
 | `ARM LIBRARY GRAYSCALE` | `EpdDisplay::refresh(Quality16)` | Eight-shade test/departure image |
 
+`ARM LIGHT SHADES` uses the normal library refresh to show six full-height
+bands in order `5, 6, 7, 5, 6, 7` from left to right. These are the physical
+shades used in the sky above the train. Shades 5 and 6 have active drawing
+pulses. Shade 7 holds after the shared cleaning sequence. Check which
+bands end up bright and whether the previous image remains visible within
+each one. Repeating the pattern lets you compare each shade in two places.
+
 `ARM LIBRARY CLEAR` runs `EpdDisplay::clear()` as a separate white-screen
 test. It runs the same 48 conditioning passes and one final discharge
 pass, with no grayscale image drawn. After displaying Christmas, reset

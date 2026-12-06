@@ -77,6 +77,7 @@ impl LibraryUpdate {
         match self {
             Self::Image(ExampleImage::Christmas) => "Christmas refresh",
             Self::Image(ExampleImage::GrayscaleTest) => "GrayscaleTest refresh",
+            Self::Image(ExampleImage::LightShades) => "light-shade test refresh",
             Self::Clear => "white clear",
             Self::BckClear => "white clear (I2S1 BCK)",
             Self::EofClear => "white clear (I2S1 BCK, SPH released at DMA EOF)",
@@ -411,6 +412,10 @@ fn main() -> ! {
                 (
                     "ARM LIBRARY GRAYSCALE",
                     ComparisonChoice::Library(LibraryUpdate::Image(ExampleImage::GrayscaleTest)),
+                ),
+                (
+                    "ARM LIGHT SHADES",
+                    ComparisonChoice::Library(LibraryUpdate::Image(ExampleImage::LightShades)),
                 ),
                 ("ARM LIBRARY CLEAR", ComparisonChoice::Library(LibraryUpdate::Clear)),
                 ("ARM BCK CLEAR", ComparisonChoice::Library(LibraryUpdate::BckClear)),

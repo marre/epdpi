@@ -29,6 +29,8 @@ pub(super) fn log_scan_timing(timing: FullRefreshTiming) {
 pub(super) enum ExampleImage {
     Christmas,
     GrayscaleTest,
+    #[cfg(feature = "comparison-refresh")]
+    LightShades,
 }
 
 impl ExampleImage {
@@ -36,14 +38,53 @@ impl ExampleImage {
         match self {
             Self::Christmas => "Christmas",
             Self::GrayscaleTest => "grayscale test image",
+            #[cfg(feature = "comparison-refresh")]
+            Self::LightShades => "light-shade test (5, 6, 7, 5, 6, 7 from left to right)",
         }
     }
 
-    const fn source(self) -> &'static [u8; SOURCE_STRIDE * SOURCE_HEIGHT] {
-        match self {
+    fn draw(self, fb: &mut EpdFrameBuffer<'_, Ed052tc4>) {
+        let source = match self {
             Self::Christmas => CHRISTMAS,
             Self::GrayscaleTest => GRAYSCALE_TEST,
+            #[cfg(feature = "comparison-refresh")]
+            Self::LightShades => {
+                draw_light_shades(fb);
+                return;
+            }
+        };
+        for (y, line) in source.chunks_exact(SOURCE_STRIDE).enumerate() {
+            for (pair, &shades) in line.iter().enumerate() {
+                let x = pair as u32 * 4;
+                let y = y as u32 * 2;
+                let left = (shades >> 4) * 2;
+                let right = (shades & 0x0f) * 2;
+                for dy in 0..2 {
+                    fb.set_pixel(x, y + dy, left);
+                    fb.set_pixel(x + 1, y + dy, left);
+                    fb.set_pixel(x + 2, y + dy, right);
+                    fb.set_pixel(x + 3, y + dy, right);
+                }
+            }
         }
+    }
+}
+
+#[cfg(feature = "comparison-refresh")]
+fn draw_light_shades(fb: &mut EpdFrameBuffer<'_, Ed052tc4>) {
+    // These are the physical shades in the sky strip of the departure image.
+    // Repeat the sequence to compare each shade over two different areas.
+    const SHADES: [u8; 6] = [5, 6, 7, 5, 6, 7];
+    const STRIDE: usize = Ed052tc4::FB_STRIDE_BYTES;
+    let mut row = [0; STRIDE];
+    for (band, shade) in SHADES.into_iter().enumerate() {
+        let start = band * STRIDE / SHADES.len();
+        let end = (band + 1) * STRIDE / SHADES.len();
+        let gray4 = shade * 2;
+        row[start..end].fill((gray4 << 4) | gray4);
+    }
+    for dest in fb.as_bytes_mut().chunks_exact_mut(STRIDE) {
+        dest.copy_from_slice(&row);
     }
 }
 
@@ -99,20 +140,7 @@ pub(super) fn image_buffers(
     let (bytes, capacity) = white_psram(psram, 2 * Ed052tc4::FB_BYTES)?;
     let (frame, previous) = bytes.split_at_mut(Ed052tc4::FB_BYTES);
     let mut fb = EpdFrameBuffer::<Ed052tc4>::new(frame).ok()?;
-    for (y, line) in image.source().chunks_exact(SOURCE_STRIDE).enumerate() {
-        for (pair, &shades) in line.iter().enumerate() {
-            let x = pair as u32 * 4;
-            let y = y as u32 * 2;
-            let left = (shades >> 4) * 2;
-            let right = (shades & 0x0f) * 2;
-            for dy in 0..2 {
-                fb.set_pixel(x, y + dy, left);
-                fb.set_pixel(x + 1, y + dy, left);
-                fb.set_pixel(x + 2, y + dy, right);
-                fb.set_pixel(x + 3, y + dy, right);
-            }
-        }
-    }
+    image.draw(&mut fb);
     println!("{} drawn into EPDPi Gray4 framebuffer; PSRAM capacity={capacity} bytes.", image.name());
     Some((fb, previous))
 }

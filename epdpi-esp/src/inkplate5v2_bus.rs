@@ -138,6 +138,8 @@ pub struct Inkplate5v2Tx {
     // constructor. It receives NoPin placeholders instead.
     pins: [esp_hal::gpio::AnyPin<'static>; 9],
     clock_signal: esp_hal::gpio::OutputSignal,
+    #[cfg(feature = "inkplate-clock-probe")]
+    probe_inputs: bool,
     armed: bool,
 }
 
@@ -163,6 +165,8 @@ impl Inkplate5v2Tx {
             tx: crate::i2s_parallel::Esp32I2sTx::new(parallel, buffer),
             pins,
             clock_signal: esp_hal::gpio::OutputSignal::I2S1O_WS,
+            #[cfg(feature = "inkplate-clock-probe")]
+            probe_inputs: false,
             armed: false,
         }
     }
@@ -172,9 +176,16 @@ impl Inkplate5v2Tx {
     /// Call before handing the transport to the board bus. This changes
     /// which signal will be routed when the bus arms the pins. It keeps
     /// the same I2S configuration and does not drive the pin immediately.
-    #[cfg(feature = "inkplate-full-refresh")]
+    #[cfg(any(feature = "inkplate-full-refresh", feature = "inkplate-clock-probe"))]
     pub fn with_vendor_bck(mut self) -> Self {
         self.clock_signal = esp_hal::gpio::OutputSignal::I2S1O_BCK;
+        self
+    }
+
+    /// Also route CL, D0 and D1 pad inputs to PCNT for the logic-only probe.
+    #[cfg(feature = "inkplate-clock-probe")]
+    pub fn with_clock_probe_inputs(mut self) -> Self {
+        self.probe_inputs = true;
         self
     }
 }
@@ -204,6 +215,30 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
             gpio.apply_output_config(&OutputConfig::default());
             gpio.set_output_enable(true);
             signal.connect_to(&gpio);
+            #[cfg(feature = "inkplate-clock-probe")]
+            if self.probe_inputs {
+                use esp_hal::gpio::InputSignal;
+                let routes: &[InputSignal] = if signal == self.clock_signal {
+                    &[
+                        InputSignal::PCNT0_SIG_CH0,
+                        InputSignal::PCNT1_SIG_CH0,
+                        InputSignal::PCNT2_SIG_CH0,
+                        InputSignal::PCNT3_SIG_CH0,
+                    ]
+                } else if signal == OutputSignal::I2S1O_DATA_0 {
+                    &[InputSignal::PCNT2_CTRL_CH0]
+                } else if signal == OutputSignal::I2S1O_DATA_1 {
+                    &[InputSignal::PCNT3_CTRL_CH0]
+                } else {
+                    &[]
+                };
+                if !routes.is_empty() {
+                    gpio.set_input_enable(true);
+                    for &route in routes {
+                        route.connect_to(&gpio);
+                    }
+                }
+            }
         }
         self.armed = true;
         Ok(())
@@ -360,7 +395,7 @@ pub struct Inkplate5v2Bus<TX, I2C, DELAY, P> {
     scan_deadline_us: Option<u64>,
     #[cfg(feature = "inkplate-full-refresh")]
     full_refresh_timing: FullRefreshTiming,
-    #[cfg(feature = "inkplate-full-refresh")]
+    #[cfg(any(feature = "inkplate-full-refresh", feature = "inkplate-clock-probe"))]
     release_sph_on_eof: bool,
     #[cfg(feature = "inkplate-mono-dry")]
     mono_row_timing: MonoRowTiming,
@@ -393,7 +428,7 @@ impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
             scan_deadline_us: None,
             #[cfg(feature = "inkplate-full-refresh")]
             full_refresh_timing: FullRefreshTiming::default(),
-            #[cfg(feature = "inkplate-full-refresh")]
+            #[cfg(any(feature = "inkplate-full-refresh", feature = "inkplate-clock-probe"))]
             release_sph_on_eof: false,
             #[cfg(feature = "inkplate-mono-dry")]
             mono_row_timing: MonoRowTiming::default(),
@@ -421,7 +456,7 @@ impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
 
     /// Opt in to releasing source start at DMA EOF, as the vendor does.
     /// The latch still waits for TX idle before advancing the panel row.
-    #[cfg(feature = "inkplate-full-refresh")]
+    #[cfg(any(feature = "inkplate-full-refresh", feature = "inkplate-clock-probe"))]
     pub fn with_eof_source_start(mut self) -> Self {
         self.release_sph_on_eof = true;
         self
@@ -877,9 +912,12 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         stage(&mut self.tx).map_err(Inkplate5v2BusError::Dma)?;
         #[cfg(feature = "inkplate-mono-dry")]
         let priming_start = if profile { profile_now_us() } else { 0 };
-        #[cfg(all(feature = "inkplate-prepared-start", feature = "inkplate-full-refresh"))]
+        #[cfg(any(feature = "inkplate-full-refresh", feature = "inkplate-clock-probe"))]
         let release_on_eof = self.release_sph_on_eof;
-        #[cfg(all(feature = "inkplate-prepared-start", not(feature = "inkplate-full-refresh")))]
+        #[cfg(all(
+            feature = "inkplate-prepared-start",
+            not(any(feature = "inkplate-full-refresh", feature = "inkplate-clock-probe")),
+        ))]
         let release_on_eof = false;
         #[cfg(not(feature = "inkplate-prepared-start"))]
         let mut signals = Signals { power: &mut self.power, pins: &mut self.pins };

@@ -104,6 +104,25 @@ Check for the `Prepared I2S start` banner before entering `ARM BOARD ROW`.
 A pass confirms completion and shutdown; serial output cannot establish
 the physical SPH-to-clock timing.
 
+### One-row GPIO pulse probe
+
+Build with `bash build-prepared-row-check.sh clock-probe` and flash
+`target/inkplate5v2-clock-probe.elf`. This image runs the logic-only board
+row check at 240 MHz. It sends one row of `0xAA` plus the 16 zero pad bytes
+with panel bias off. Send one of the following commands per boot:
+
+| Command | Clock output | SPH release |
+| --- | --- | --- |
+| `ARM PROBE WS` | I2S1 WS | After TX idle |
+| `ARM PROBE BCK` | I2S1 BCK | After TX idle |
+| `ARM PROBE EOF` | I2S1 BCK | At DMA EOF |
+
+The ESP32 pulse counter logs rising edges on CL, how many of those edges
+arrived with SPH low or data bits D0 and D1 high, and rising edges on LE.
+For one rising clock edge per byte the intended counts are 336 on CL,
+320 with D1 high, zero with D0 high, and one on LE. These are digital
+measurements at the ESP32 pads, before the board's clock gate and panel.
+
 ### Full monochrome dry run
 
 Build with `bash build-prepared-row-check.sh mono-dry` and copy

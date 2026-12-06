@@ -9,6 +9,8 @@
 #![no_std]
 #![no_main]
 
+#[cfg(feature = "clock-probe")]
+mod clock_probe;
 #[cfg(any(feature = "library-refresh", feature = "comparison-refresh"))]
 mod epdpi_example;
 
@@ -33,6 +35,9 @@ use epdpi_esp::inkplate5v2_power::PmicSnapshot;
 
 #[cfg(any(
     all(feature = "library-refresh", feature = "mono-dry-check"),
+    all(feature = "clock-probe", any(
+        feature = "mono-dry-check", feature = "comparison-refresh", feature = "library-refresh",
+    )),
     all(feature = "low-voltage-prep", feature = "pmic-standby-check"),
     all(feature = "low-voltage-prep", feature = "pmic-logic-check"),
     all(feature = "pmic-standby-check", feature = "pmic-logic-check"),
@@ -198,6 +203,7 @@ fn main() -> ! {
         feature = "mono-dry-240",
         feature = "library-refresh",
         feature = "comparison-refresh",
+        feature = "clock-probe",
     ))]
     let config = config.with_cpu_clock(esp_hal::clock::CpuClock::_240MHz);
     let peripherals = esp_hal::init(config);
@@ -223,7 +229,9 @@ fn main() -> ! {
     esp_println::println!("Display scanning DISABLED; experimental panel bias diagnostic.");
     #[cfg(feature = "board-row-check")]
     {
-        let mode = if cfg!(feature = "comparison-refresh") {
+        let mode = if cfg!(feature = "clock-probe") {
+            "ONE-ROW GPIO PULSE PROBE; LOGIC SUPPLY ONLY; OE OFF"
+        } else if cfg!(feature = "comparison-refresh") {
             "FOUR-WAY IMAGE COMPARISON: DIRECT AND EPDPI"
         } else if cfg!(feature = "library-refresh") {
             "EPDPI FRAMEBUFFER CHRISTMAS EXAMPLE"
@@ -435,6 +443,21 @@ fn main() -> ! {
         #[cfg(feature = "comparison-refresh")]
         let mut comparison_psram = esp_hal::psram::Psram::new(peripherals.PSRAM, Default::default());
 
+        #[cfg(feature = "clock-probe")]
+        let probe_mode = {
+            use clock_probe::ProbeMode;
+            let commands = [
+                ("ARM PROBE WS", ProbeMode::Ws),
+                ("ARM PROBE BCK", ProbeMode::Bck),
+                ("ARM PROBE EOF", ProbeMode::BckEof),
+            ];
+            let Some(mode) = wait_for_arm(&mut arming_uart, &commands) else {
+                esp_println::println!("Arming cancelled. Halted.");
+                halt();
+            };
+            mode
+        };
+
         #[cfg(feature = "library-refresh")]
         let mut psram = esp_hal::psram::Psram::new(peripherals.PSRAM, Default::default());
         #[cfg(feature = "library-refresh")]
@@ -449,6 +472,8 @@ fn main() -> ! {
         #[cfg(feature = "board-row-check")]
         let mut watchdog = {
             use esp_hal::timer::timg::{MwdtStage, TimerGroup};
+            #[cfg(feature = "clock-probe")]
+            let timeout = Duration::from_secs(2);
             #[cfg(feature = "comparison-refresh")]
             let timeout = if matches!(choice, ComparisonChoice::Library(_)) {
                 Duration::from_secs(10)
@@ -457,7 +482,7 @@ fn main() -> ! {
             };
             #[cfg(all(not(feature = "comparison-refresh"), feature = "mono-first-refresh"))]
             let timeout = Duration::from_secs(8);
-            #[cfg(all(not(feature = "comparison-refresh"), not(feature = "mono-first-refresh")))]
+            #[cfg(not(any(feature = "comparison-refresh", feature = "mono-first-refresh", feature = "clock-probe")))]
             let timeout = {
                 let (command, timeout) = if cfg!(feature = "library-refresh") {
                     ("ARM LIBRARY CHRISTMAS", Duration::from_secs(10))
@@ -491,6 +516,23 @@ fn main() -> ! {
             ckv: Flex::new(peripherals.GPIO32),
             sph: Flex::new(peripherals.GPIO33),
         };
+        #[cfg(feature = "clock-probe")]
+        let mut pins = pins;
+        #[cfg(feature = "clock-probe")]
+        let capture = {
+            use esp_hal::pcnt::Unit;
+            clock_probe::Capture::new(
+                [
+                    Unit::new(peripherals.PCNT0_UNIT0),
+                    Unit::new(peripherals.PCNT0_UNIT1),
+                    Unit::new(peripherals.PCNT0_UNIT2),
+                    Unit::new(peripherals.PCNT0_UNIT3),
+                    Unit::new(peripherals.PCNT0_UNIT4),
+                ],
+                &mut pins.sph,
+                &mut pins.le,
+            )
+        };
 
         // Keep exclusive GPIO ownership in the board transport; the HAL
         // I2S peripheral itself is configured with NoPin placeholders.
@@ -509,6 +551,11 @@ fn main() -> ! {
             }
         };
         let tx = Inkplate5v2Tx::new(peripherals.I2S1, peripherals.DMA_I2S1, tx_buffer, pixel_pins);
+        #[cfg(feature = "clock-probe")]
+        let tx = match probe_mode {
+            clock_probe::ProbeMode::Ws => tx.with_clock_probe_inputs(),
+            _ => tx.with_clock_probe_inputs().with_vendor_bck(),
+        };
         #[cfg(feature = "comparison-refresh")]
         let tx = if matches!(choice, ComparisonChoice::Library(LibraryUpdate::BckClear | LibraryUpdate::EofClear)) {
             tx.with_vendor_bck()
@@ -516,6 +563,12 @@ fn main() -> ! {
             tx
         };
         let bus = Inkplate5v2Bus::new(tx, power, pins);
+        #[cfg(feature = "clock-probe")]
+        let bus = if matches!(probe_mode, clock_probe::ProbeMode::BckEof) {
+            bus.with_eof_source_start()
+        } else {
+            bus
+        };
         #[cfg(feature = "comparison-refresh")]
         let bus = if matches!(choice, ComparisonChoice::Library(LibraryUpdate::EofClear)) {
             bus.with_eof_source_start()
@@ -720,10 +773,18 @@ fn main() -> ! {
         {
             use epdpi_esp::inkplate5v2_bus::INKPLATE5V2_ROW_BYTES;
             let mut row = [0; INKPLATE5V2_ROW_BYTES];
+            #[cfg(feature = "clock-probe")]
+            {
+                row[..INKPLATE5V2_ROW_BYTES - 16].fill(0xaa);
+                capture.start();
+            }
+            #[cfg(not(feature = "clock-probe"))]
             row[..INKPLATE5V2_ROW_BYTES - 16].fill(0x5a);
             let result = bus.check_board_row(&row);
             let final_snapshot = bus.inspect();
             watchdog.disable();
+            #[cfg(feature = "clock-probe")]
+            capture.report(probe_mode);
             match &final_snapshot {
                 Ok(snapshot) => log_snapshot(*snapshot),
                 Err(error) => esp_println::println!("Final PCAL readback failed: {error:?}"),

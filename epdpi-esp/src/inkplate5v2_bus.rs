@@ -136,6 +136,7 @@ pub struct Inkplate5v2Tx {
     // D0..D7, then CL. These handles are never passed into the HAL I2S
     // constructor. It receives NoPin placeholders instead.
     pins: [esp_hal::gpio::AnyPin<'static>; 9],
+    clock_signal: esp_hal::gpio::OutputSignal,
     armed: bool,
 }
 
@@ -157,7 +158,23 @@ impl Inkplate5v2Tx {
         );
         #[cfg(not(feature = "blocking"))]
         let parallel = parallel.into_async();
-        Self { tx: crate::i2s_parallel::Esp32I2sTx::new(parallel, buffer), pins, armed: false }
+        Self {
+            tx: crate::i2s_parallel::Esp32I2sTx::new(parallel, buffer),
+            pins,
+            clock_signal: esp_hal::gpio::OutputSignal::I2S1O_WS,
+            armed: false,
+        }
+    }
+
+    /// Select Soldered's I2S1 BCK route for a controlled clock comparison.
+    ///
+    /// Call before handing the transport to the board bus. This changes
+    /// which signal will be routed when the bus arms the pins. It keeps
+    /// the same I2S configuration and does not drive the pin immediately.
+    #[cfg(feature = "inkplate-full-refresh")]
+    pub fn with_vendor_bck(mut self) -> Self {
+        self.clock_signal = esp_hal::gpio::OutputSignal::I2S1O_BCK;
+        self
     }
 }
 
@@ -171,15 +188,14 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
 
     fn arm_pins(&mut self) -> Result<(), Self::Error> {
         use esp_hal::gpio::{Flex, OutputConfig, OutputSignal};
-        // Match esp-hal 1.1 I2S1's 8-bit data_out_signal() and ws_signal().
-        // This preserves the existing routing, including its known
-        // unmeasured WS-versus-vendor-BCK clock difference.
+        // Match esp-hal I2S1's 8-bit data_out_signal() and keep all nine
+        // routes under the board bus's arm and shutdown ownership.
         let signals = [
             OutputSignal::I2S1O_DATA_0, OutputSignal::I2S1O_DATA_1,
             OutputSignal::I2S1O_DATA_2, OutputSignal::I2S1O_DATA_3,
             OutputSignal::I2S1O_DATA_4, OutputSignal::I2S1O_DATA_5,
             OutputSignal::I2S1O_DATA_6, OutputSignal::I2S1O_DATA_7,
-            OutputSignal::I2S1O_WS,
+            self.clock_signal,
         ];
         for (pin, signal) in self.pins.iter_mut().zip(signals) {
             let mut gpio = Flex::new(pin.reborrow());

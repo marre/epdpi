@@ -226,6 +226,13 @@ the board and run this command to check whether the previous image is
 still visible on the white screen. If the screen clears, reset again and
 run `ARM LIBRARY GRAYSCALE` to check the test image from a white baseline.
 
+`ARM BCK CLEAR` runs the same white clear with GPIO0 routed to I2S1 BCK,
+the signal selected by Soldered's Inkplate 5V2 driver. `ARM LIBRARY CLEAR`
+continues to use I2S1 WS. Start both tests from the same Christmas image
+and compare the remaining ghosting. The two commands use identical frame
+data, clock dividers, power sequencing and shutdown checks. The pin
+waveforms and the effect on cleaning still need hardware verification.
+
 `ARM RECOVERY CLEAR` runs one 70-pass cycle of Soldered's Inkplate 5V2
 `burnInClean()` sequence, followed by the normal discharge pass and
 power-off checks. For a comparison, show the same Christmas image before

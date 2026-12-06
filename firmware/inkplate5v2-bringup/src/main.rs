@@ -186,7 +186,12 @@ fn wait_for_arm<T: Copy>(
 #[main]
 fn main() -> ! {
     let config = esp_hal::Config::default();
-    #[cfg(any(feature = "mono-dry-240", feature = "library-refresh"))]
+    // Keep both comparison paths at the CPU speed used by the standalone refreshes.
+    #[cfg(any(
+        feature = "mono-dry-240",
+        feature = "library-refresh",
+        feature = "comparison-refresh",
+    ))]
     let config = config.with_cpu_clock(esp_hal::clock::CpuClock::_240MHz);
     let peripherals = esp_hal::init(config);
 

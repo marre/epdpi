@@ -212,3 +212,21 @@ OUTPUT0=C0, DIR0=C7, OUTPUT1=FE, DIR1=FE, with PWR_GOOD low and the clock
 gate off. INT1 and INT2 both read zero. The firmware reported PASS and halted.
 This demonstrates one digitally verified bias cycle on this board. Analogue
 rail timing and visible refresh remain unverified.
+
+## Isolated I2S1 DMA with the pinned HAL, 2026-12-06
+
+The `f36d7a5` low-voltage image passed all 100 preparation and shutdown
+cycles after the HAL update. Preparation took 31260–36041 us and shutdown
+15491–15872 us. The PMIC snapshot remained unchanged, and the final PCAL
+snapshots showed PWR_GOOD low and the clock gate off.
+
+The separate `142a0b5` image then completed all 100 transfers of 336 bytes
+on the same classic ESP32 using esp-hal revision
+`7d89defe15b838fd0171f168c84c5d684748b65a`. No error or watchdog reset
+was reported. The longest call to the scanline transmitter took 317 us,
+including packing, DMA startup and transfer completion.
+
+The test kept the I2S clock and data unrouted and made no panel power or
+GPIO writes. It exercises internal transfer completion on one board.
+Physical clock and data timing, the panel control sequence during a row,
+and visible refresh remain to be validated.

@@ -70,6 +70,11 @@ jobs:
       - name: Build opt-in logic-only board row diagnostic
         working-directory: firmware/inkplate5v2-bringup
         run: cargo build --release --features board-row-check --bin inkplate5v2-bringup --target xtensa-esp32-none-elf -Zbuild-std=core,alloc
+      - name: Test prepared row handling with simulated hardware
+        run: cargo +stable test -p epdpi-esp --features inkplate-prepared-start
+      - name: Build opt-in prepared-start row diagnostic
+        working-directory: firmware/inkplate5v2-bringup
+        run: bash build-prepared-row-check.sh
       - name: Check ordinary read-only image still builds
         working-directory: firmware/inkplate5v2-diagnostic
         run: cargo build --release --target xtensa-esp32-none-elf -Zbuild-std=core,alloc

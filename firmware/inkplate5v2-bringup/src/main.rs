@@ -169,6 +169,8 @@ fn main() -> ! {
         "Mode: ONE-SHOT BOARD ROW CHECK; LOGIC SUPPLY ONLY; OE OFF. Reset: {:?}",
         esp_hal::system::reset_reason(),
     );
+    #[cfg(feature = "prepared-row-check")]
+    esp_println::println!("Prepared I2S start: DMA and FIFO before SPH/CKV; 1 ms priming deadline.");
     esp_println::println!("Before flashing, verify the original full-flash backup and ROM recovery.");
 
     let i2c = match I2c::new(peripherals.I2C0, I2cConfig::default()

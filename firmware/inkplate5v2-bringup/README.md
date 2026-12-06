@@ -87,6 +87,23 @@ After a reset the diagnostic runs boot preflight, including shutdown-only
 containment for recognized retained states. It never retries a row
 automatically. Capture the full serial log if it fails or resets.
 
+### Prepared-start variant
+
+This uses the same logic-only one-row diagnostic with a local patch to
+the pinned HAL. The patch primes DMA and the TX FIFO while SPH is high,
+then changes SPH and CKV immediately before the TX_START register write.
+Both startup polls share a 1 ms deadline before the row control edges.
+The end-of-row and clock routing paths are unchanged.
+
+On Ubuntu, load the ESP toolchain environment and run
+`bash build-prepared-row-check.sh` from this directory. The script fetches
+the pinned HAL into a temporary checkout and applies the tracked patch.
+Copy `target/inkplate5v2-prepared-row-check.elf` to Windows and flash it
+with the same `espflash flash --chip esp32 --port COM5 --monitor` command.
+Check for the `Prepared I2S start` banner before entering `ARM BOARD ROW`.
+A pass confirms completion and shutdown; serial output cannot establish
+the physical SPH-to-clock timing.
+
 ## Repeated low-voltage test
 
 Only after the read-only and single-cycle tests succeed, build and flash

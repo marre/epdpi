@@ -1,0 +1,130 @@
+diff --git a/esp-hal/src/dma/mod.rs b/esp-hal/src/dma/mod.rs
+index 379b083..00dbfd8 100644
+--- a/esp-hal/src/dma/mod.rs
++++ b/esp-hal/src/dma/mod.rs
+@@ -1343,8 +1343,20 @@ where
+     }
+ 
+     pub(crate) fn start_transfer(&mut self) -> Result<(), DmaError> {
++        self.start_transfer_until(|| false).map(|_| ())
++    }
++
++    /// Returns false if the deadline expires before DMA starts.
++    pub(crate) fn start_transfer_until(
++        &mut self,
++        mut expired: impl FnMut() -> bool,
++    ) -> Result<bool, DmaError> {
+         self.tx_impl.start();
+-        while self.tx_impl.is_fifo_empty() && self.pending_out_interrupts().is_empty() {}
++        while self.tx_impl.is_fifo_empty() && self.pending_out_interrupts().is_empty() {
++            if expired() {
++                return Ok(false);
++            }
++        }
+ 
+         if self
+             .pending_out_interrupts()
+@@ -1352,7 +1364,7 @@ where
+         {
+             Err(DmaError::DescriptorError)
+         } else {
+-            Ok(())
++            Ok(true)
+         }
+     }
+ 
+diff --git a/esp-hal/src/i2s/parallel.rs b/esp-hal/src/i2s/parallel.rs
+index 0304443..3450735 100644
+--- a/esp-hal/src/i2s/parallel.rs
++++ b/esp-hal/src/i2s/parallel.rs
+@@ -111,7 +111,7 @@ use crate::{
+     pac::i2s0::RegisterBlock,
+     peripherals::{I2S0, I2S1},
+     system::PeripheralGuard,
+-    time::Rate,
++    time::{Duration, Instant, Rate},
+ };
+ 
+ #[doc(hidden)]
+@@ -463,6 +463,70 @@ where
+     }
+ }
+ 
++/// Failure before the first parallel I2S clock.
++#[derive(Debug)]
++pub enum I2sParallelStartError<E> {
++    /// An error setting up or starting DMA.
++    Dma(DmaError),
++    /// DMA or FIFO priming exceeded the startup budget.
++    Timeout,
++    /// The caller could not establish the external row controls.
++    BeforeStart(E),
++}
++
++impl<'d, Dm: DriverMode> I2sParallel<'d, Dm> {
++    /// Prime DMA and the TX FIFO, then call `before_start` immediately before asserting TX_START.
++    ///
++    /// The callback must be short and synchronous. On failure, TX stays stopped and the driver
++    /// and buffer are returned after stopping DMA. The startup budget covers both FIFO polls.
++    pub fn send_with_start<BUF: DmaTxBuffer, E>(
++        mut self,
++        mut data: BUF,
++        budget: Duration,
++        before_start: impl FnOnce() -> Result<(), E>,
++    ) -> Result<I2sParallelTransfer<'d, BUF, Dm>, (I2sParallelStartError<E>, Self, BUF)> {
++        let start = Instant::now();
++        self.instance.tx_stop();
++        self.instance.tx_reset(self.sample_period_cycles);
++        self.instance.tx_fifo_reset();
++        // SAFETY: data remains owned by this operation until DMA is stopped or
++        // ownership passes to the transfer, as in send().
++        let prepared = unsafe {
++            self.tx_channel
++                .prepare_transfer(self.instance.dma_peripheral(), &mut data)
++        };
++        if let Err(error) = prepared {
++            return Err((I2sParallelStartError::Dma(error), self, data));
++        }
++        let primed = match self.tx_channel.start_transfer_until(|| start.elapsed() >= budget) {
++            Ok(true) => {
++                while self.instance.regs().int_raw().read().tx_rempty().bit_is_clear() {
++                    if start.elapsed() >= budget {
++                        break;
++                    }
++                }
++                if start.elapsed() >= budget {
++                    Err(I2sParallelStartError::Timeout)
++                } else {
++                    xtensa_lx::timer::delay(1);
++                    before_start().map_err(I2sParallelStartError::BeforeStart)
++                }
++            }
++            Ok(false) => Err(I2sParallelStartError::Timeout),
++            Err(error) => Err(I2sParallelStartError::Dma(error)),
++        };
++        if let Err(error) = primed {
++            self.tx_channel.stop_transfer();
++            return Err((error, self, data));
++        }
++        self.instance.assert_tx_start(self.sample_period_cycles);
++        Ok(I2sParallelTransfer {
++            i2s: ManuallyDrop::new(self),
++            buf_view: ManuallyDrop::new(data.into_view()),
++        })
++    }
++}
++
+ /// Represents an ongoing (or potentially finished) transfer using the I2S
+ /// parallel interface.
+ #[instability::unstable]
+@@ -699,6 +763,10 @@ pub trait PrivateInstance: crate::private::Sealed {
+         // without this transfers are not reliable!
+         xtensa_lx::timer::delay(1);
+ 
++        self.assert_tx_start(sample_period_cycles);
++    }
++
++    fn assert_tx_start(&self, sample_period_cycles: u32) {
+         self.regs().conf().modify(|_, w| w.tx_start().set_bit());
+ 
+         // For up to one sample period after TX_START is set, TX_IDLE stays set. After this

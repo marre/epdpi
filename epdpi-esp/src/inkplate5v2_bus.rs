@@ -46,6 +46,16 @@ pub const INKPLATE5V2_ROW_BYTES: usize = 336;
 /// Physical ED052TC4 gate rows, exactly one row advance per scanline.
 pub const INKPLATE5V2_ROWS: usize = 720;
 
+/// Failure while preparing a row or switching its control pins.
+#[cfg(feature = "inkplate-prepared-start")]
+#[derive(Debug)]
+pub enum BoardRowStartError<Dma, Control> {
+    /// DMA setup, startup or completion failed.
+    Dma(Dma),
+    /// The row controls could not be set before TX.
+    Control(Control),
+}
+
 /// Transmit the Soldered ED052TC4 row layout via classic ESP32 I2S1.
 /// The caller configures the 8-bit data GPIO, GPIO0 clock and DMA channel.
 #[allow(async_fn_in_trait)]
@@ -67,6 +77,14 @@ pub trait Inkplate5v2Dma {
     fn prepare_vendor_row(&mut self, data: &[u8]) -> Result<(), Self::Error>;
     /// Transmit the already prepared row. Returns after DMA completion.
     async fn send_prepared_row(&mut self) -> Result<(), Self::Error>;
+
+    /// Establish the row controls immediately before starting TX.
+    #[cfg(feature = "inkplate-prepared-start")]
+    fn send_prepared_with_start<E>(
+        &mut self,
+        before_start: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), BoardRowStartError<Self::Error, E>>;
+
 }
 
 /// Direct control pin with explicitly reversible output drive.
@@ -201,6 +219,17 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
             return Err(Self::Error::Unprepared);
         }
         self.tx.send_prepared_inkplate5v2_scanline().await
+    }
+
+    #[cfg(feature = "inkplate-prepared-start")]
+    fn send_prepared_with_start<E>(
+        &mut self,
+        before_start: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), BoardRowStartError<Self::Error, E>> {
+        if !self.armed {
+            return Err(BoardRowStartError::Dma(Self::Error::Unprepared));
+        }
+        self.tx.send_prepared_with_start(before_start)
     }
 }
 
@@ -663,14 +692,18 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         // Pack/size DMA data while SPH is still high. This avoids moving
         // 336 bytes and resizing descriptors in the time-critical interval.
         self.tx.prepare_vendor_row(data).map_err(Inkplate5v2BusError::Dma)?;
+        let mut signals = Signals { power: &mut self.power, pins: &mut self.pins };
+        #[cfg(not(feature = "inkplate-prepared-start"))]
         {
-            let mut s = Signals { power: &mut self.power, pins: &mut self.pins };
-            timing::row_start(&mut s).await.map_err(Self::signal_error)?;
+            timing::row_start(&mut signals).await.map_err(Self::signal_error)?;
+            self.tx.send_prepared_row().await.map_err(Inkplate5v2BusError::Dma)
         }
-        // Still not cycle-equivalent to Soldered: esp-hal sets up its DMA
-        // descriptor and starts TX here, after SPH/CKV. Measure this
-        // interval before enabling any panel bias rails.
-        self.tx.send_prepared_row().await.map_err(Inkplate5v2BusError::Dma)
+        #[cfg(feature = "inkplate-prepared-start")]
+        match self.tx.send_prepared_with_start(|| timing::row_start(&mut signals)) {
+            Ok(()) => Ok(()),
+            Err(BoardRowStartError::Dma(error)) => Err(Inkplate5v2BusError::Dma(error)),
+            Err(BoardRowStartError::Control(error)) => Err(Self::signal_error(error)),
+        }
     }
 
     async fn latch_row(&mut self) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
@@ -1001,6 +1034,8 @@ mod tests {
         prepared: bool,
         released: bool,
         fail_send: bool,
+        #[cfg(feature = "inkplate-prepared-start")]
+        fail_prime: bool,
         fail_quiesce: bool,
         trace: Option<Rc<RefCell<Vec<&'static str>>>>,
     }
@@ -1037,6 +1072,18 @@ mod tests {
             self.transmissions += 1;
             if let Some(trace) = &self.trace { trace.borrow_mut().push("dma-sent"); }
             Ok(())
+        }
+
+        #[cfg(feature = "inkplate-prepared-start")]
+        fn send_prepared_with_start<E>(
+            &mut self,
+            before_start: impl FnOnce() -> Result<(), E>,
+        ) -> Result<(), BoardRowStartError<Self::Error, E>> {
+            if self.fail_prime {
+                return Err(BoardRowStartError::Dma(BusFault));
+            }
+            before_start().map_err(BoardRowStartError::Control)?;
+            self.send_prepared_row().map_err(BoardRowStartError::Dma)
         }
     }
 
@@ -1271,6 +1318,25 @@ mod tests {
                 (address, reg) != (0x20, 2) || value & 0x37 == 0
             ));
         }
+    }
+
+    #[cfg(feature = "inkplate-prepared-start")]
+    #[test]
+    fn failed_priming_never_clocks_the_row_and_releases_the_board() {
+        let mut bus = bus();
+        bus.tx.fail_prime = true;
+        let result = bus.check_board_row(&[0; INKPLATE5V2_ROW_BYTES]);
+        assert!(matches!(result, Err(Inkplate5v2BusError::Dma(BusFault))));
+        assert_eq!(bus.tx.transmissions, 0);
+        assert!(bus.pins.ckv.writes.iter().all(|&high| !high));
+        assert!(bus.pins.le.writes.iter().all(|&high| !high));
+        let snapshot = bus.inspect().unwrap();
+        assert!(!snapshot.clock_enabled());
+        assert!(!snapshot.pgood_pin_high());
+        let (tx, power, pins) = bus.release();
+        assert!(tx.released && pins.ckv.released && pins.sph.released && pins.le.released);
+        let (i2c, _) = power.release();
+        assert_eq!(i2c.pmic_enable, 0);
     }
 
     // Exercise the internal sequencing helper in isolation, with a fake DMA

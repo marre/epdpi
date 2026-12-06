@@ -6,6 +6,9 @@ use esp_hal::Async;
 use esp_hal::Blocking;
 use esp_hal::dma::{DmaError, DmaTxBuf};
 use esp_hal::i2s::parallel::I2sParallel;
+use esp_hal::i2s::parallel::I2sParallelTransfer;
+#[cfg(feature = "inkplate-prepared-start")]
+use esp_hal::i2s::parallel::I2sParallelStartError;
 use esp_hal::time::{Duration, Instant};
 
 use super::{PackError, pack_i2s1_scanline, pack_inkplate5v2_scanline};
@@ -14,6 +17,10 @@ use super::{PackError, pack_i2s1_scanline, pack_inkplate5v2_scanline};
 type Mode = Blocking;
 #[cfg(not(feature = "blocking"))]
 type Mode = Async;
+
+type Parallel = I2sParallel<'static, Mode>;
+type RowTransfer = I2sParallelTransfer<'static, DmaTxBuf, Mode>;
+type SendResult<E> = Result<RowTransfer, (E, Parallel, DmaTxBuf)>;
 
 /// Errors encountered preparing or transmitting a scanline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +37,9 @@ pub enum I2sTxError {
     /// DMA transmission did not reach HAL's completed/idle state within
     /// the bounded row budget. The transmitter is no longer reusable.
     TimedOut,
+    /// Deadline expired while priming DMA or the TX FIFO.
+    #[cfg(feature = "inkplate-prepared-start")]
+    StartTimedOut,
 }
 
 /// DMA-backed 8-bit parallel data transmitter for the original ESP32.
@@ -138,20 +148,46 @@ impl Esp32I2sTx {
     }
 
     async fn send_prepared(&mut self) -> Result<(), I2sTxError> {
+        self.send_prepared_using(Parallel::send, I2sTxError::Dma, core::convert::identity)
+    }
+
+    #[cfg(feature = "inkplate-prepared-start")]
+    pub(crate) fn send_prepared_with_start<E>(
+        &mut self,
+        before_start: impl FnOnce() -> Result<(), E>,
+    ) -> Result<(), crate::inkplate5v2_bus::BoardRowStartError<I2sTxError, E>> {
+        use crate::inkplate5v2_bus::BoardRowStartError;
+        self.send_prepared_using(
+            |i2s, buffer| i2s.send_with_start(buffer, Duration::from_millis(1), before_start),
+            |error| match error {
+                I2sParallelStartError::Dma(error) => BoardRowStartError::Dma(I2sTxError::Dma(error)),
+                I2sParallelStartError::Timeout => BoardRowStartError::Dma(I2sTxError::StartTimedOut),
+                I2sParallelStartError::BeforeStart(error) => BoardRowStartError::Control(error),
+            },
+            BoardRowStartError::Dma,
+        )
+    }
+
+    fn send_prepared_using<StartError, Error>(
+        &mut self,
+        send: impl FnOnce(Parallel, DmaTxBuf) -> SendResult<StartError>,
+        map_start: impl FnOnce(StartError) -> Error,
+        map_error: impl FnOnce(I2sTxError) -> Error,
+    ) -> Result<(), Error> {
         if !self.prepared {
-            return Err(I2sTxError::Unprepared);
+            return Err(map_error(I2sTxError::Unprepared));
         }
         // Consume the armed row exactly once, including when DMA fails.
         self.prepared = false;
         let Some(i2s) = self.i2s.take() else {
-            return Err(I2sTxError::Lost);
+            return Err(map_error(I2sTxError::Lost));
         };
         let Some(buffer) = self.buffer.take() else {
             self.i2s = Some(i2s);
-            return Err(I2sTxError::Lost);
+            return Err(map_error(I2sTxError::Lost));
         };
 
-        match i2s.send(buffer) {
+        match send(i2s, buffer) {
             Ok(transfer) => {
                 // The HAL's transfer.wait() and async wait_for_done()
                 // are unbounded. Never wait indefinitely for a stalled
@@ -164,7 +200,7 @@ impl Esp32I2sTx {
                 while !transfer.is_done() {
                     if start.elapsed() >= Duration::from_millis(25) {
                         drop(transfer);
-                        return Err(I2sTxError::TimedOut);
+                        return Err(map_error(I2sTxError::TimedOut));
                     }
                     core::hint::spin_loop();
                 }
@@ -176,7 +212,7 @@ impl Esp32I2sTx {
             Err((error, i2s, buffer)) => {
                 self.i2s = Some(i2s);
                 self.buffer = Some(buffer);
-                Err(I2sTxError::Dma(error))
+                Err(map_start(error))
             }
         }
     }

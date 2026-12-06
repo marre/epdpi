@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+revision=7d89defe15b838fd0171f168c84c5d684748b65a
+upstream=https://github.com/esp-rs/esp-hal.git
+checkout=$(mktemp -d /tmp/inkplate-esp-hal.XXXXXXXX)
+trap 'rm -rf -- "$checkout"' EXIT
+
+patch_file="$PWD/patches/i2s-prepared-start.patch"
+git -C "$checkout" init -q
+git -C "$checkout" fetch --no-tags --depth=1 "$upstream" "$revision"
+git -C "$checkout" checkout -q --detach FETCH_HEAD
+git -C "$checkout" apply "$patch_file"
+
+# Use one source tree for the HAL and its companion crates so their shared
+# native dependencies, including esp-rom-sys, have only one Cargo identity.
+configs=()
+for crate in esp-hal esp-backtrace esp-bootloader-esp-idf esp-println; do
+    configs+=(--config "patch.\"$upstream\".$crate.path=\"$checkout/$crate\"")
+done
+
+cargo +esp "${configs[@]}" build --release --features prepared-row-check \
+    --bin inkplate5v2-bringup --target xtensa-esp32-none-elf -Zbuild-std=core,alloc
+cp target/xtensa-esp32-none-elf/release/inkplate5v2-bringup \
+    target/inkplate5v2-prepared-row-check.elf

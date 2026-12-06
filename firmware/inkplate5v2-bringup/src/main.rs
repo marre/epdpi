@@ -178,7 +178,7 @@ fn main() -> ! {
     #[cfg(feature = "board-row-check")]
     {
         let mode = if cfg!(feature = "mono-first-refresh") {
-            "EXPERIMENTAL ONE-SHOT MONOCHROME REFRESH"
+            "EXPERIMENTAL ONE-SHOT PANEL REFRESH"
         } else if cfg!(feature = "mono-dry-check") {
             "MONOCHROME DRY RUN, 53 PASSES; LOGIC SUPPLY ONLY; OE OFF"
         } else {
@@ -333,12 +333,13 @@ fn main() -> ! {
                 ("ARM FIRST REFRESH", MonoPattern::Checkerboard),
                 ("ARM INVERT", MonoPattern::InvertedCheckerboard),
                 ("ARM DISPLAY DEMO", MonoPattern::Departures),
+                ("ARM GRAYSCALE", MonoPattern::Grayscale),
             ];
             let Some(pattern) = wait_for_arm(&mut arming_uart, &commands) else {
                 esp_println::println!("Arming cancelled. Halted.");
                 halt();
             };
-            esp_println::println!("Starting armed monochrome refresh: {pattern:?}.");
+            esp_println::println!("Starting armed refresh: {pattern:?}.");
             pattern
         };
 
@@ -433,18 +434,24 @@ fn main() -> ! {
                         "Outside measured row phases: {} us",
                         timing.scan_us.saturating_sub(row.total_us()),
                     );
-                    let (kind, status) = if cfg!(feature = "mono-first-refresh") {
-                        ("powered", "shutdown verified")
-                    } else {
-                        ("dry", "bias never requested; shutdown verified")
+                    #[cfg(feature = "mono-first-refresh")]
+                    let (kind, status) = {
+                        let kind = if matches!(pattern, epdpi_esp::inkplate5v2_bus::MonoPattern::Grayscale) {
+                            "grayscale powered"
+                        } else {
+                            "monochrome powered"
+                        };
+                        (kind, "shutdown verified")
                     };
+                    #[cfg(not(feature = "mono-first-refresh"))]
+                    let (kind, status) = ("monochrome dry", "bias never requested; shutdown verified");
                     esp_println::println!(
-                        "PASS: {} monochrome {kind} passes; min/max={} / {} us; scan={} us; {status}.",
+                        "PASS: {} {kind} passes; min/max={} / {} us; scan={} us; {status}.",
                         timing.passes, timing.min_pass_us, timing.max_pass_us, timing.scan_us,
                     );
                 }
                 (Err(error), _) => {
-                    esp_println::println!("FAIL: monochrome scan: {error:?}");
+                    esp_println::println!("FAIL: scan: {error:?}");
                     esp_println::println!("PMIC fault evidence: {:?}", bus.power().pmic_fault_snapshot());
                 }
                 _ => esp_println::println!("FAIL: final shutdown readback."),

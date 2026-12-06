@@ -1504,6 +1504,19 @@ mod tests {
 
     #[cfg(feature = "inkplate-mono-refresh")]
     #[test]
+    fn grayscale_refresh_completes_every_pass_and_shuts_down() {
+        let mut bus = bus();
+        let check = bus.check_mono_pattern(MonoPattern::Grayscale);
+        check.shutdown.unwrap();
+        let timing = check.scan.unwrap();
+        assert_eq!(timing.passes, 58);
+        assert_eq!(timing.row_timing.rows, 58 * INKPLATE5V2_ROWS);
+        assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
+        assert!(bus.tx.released);
+    }
+
+    #[cfg(feature = "inkplate-mono-refresh")]
+    #[test]
     fn armed_mono_refresh_contains_a_dma_failure() {
         let mut bus = bus();
         bus.tx.fail_send = true;

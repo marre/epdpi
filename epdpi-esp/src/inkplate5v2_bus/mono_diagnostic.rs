@@ -1,4 +1,6 @@
-//! One-shot diagnostics for Soldered's Inkplate5V2 `display1b()` waveform.
+//! One-shot diagnostics for Soldered's Inkplate5V2 full-refresh waveforms.
+
+use epdpi::{EpdPanel, panels::Ed052tc4};
 
 use super::{
     I2c, Inkplate5v2Bus, Inkplate5v2BusError, Inkplate5v2ControlPin, Inkplate5v2Dma,
@@ -30,8 +32,12 @@ const DEMO_STRIDE: usize = DEMO_WIDTH / 8;
 const PBM_HEADER: &[u8] = b"P4\n640 360\n";
 const DEPARTURES: &[u8; PBM_HEADER.len() + DEMO_HEIGHT * DEMO_STRIDE] =
     include_bytes!("../../assets/inkplate-departures.pbm");
+const GRAY_STRIDE: usize = DEMO_WIDTH / 2;
+const GRAY_DEPARTURES: &[u8; DEMO_HEIGHT * GRAY_STRIDE] =
+    include_bytes!("../../assets/inkplate-departures-gray.bin");
+const GRAY_PHASES: usize = Ed052tc4::PASSES;
 
-/// Fixed target images supported by the one-shot monochrome diagnostic.
+/// Fixed target images supported by the one-shot panel diagnostic.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MonoPattern {
     /// Black-white on the top row of fields, white-black on the bottom.
@@ -40,29 +46,63 @@ pub enum MonoPattern {
     InvertedCheckerboard,
     /// Static departure board with an illustrated commuter train.
     Departures,
+    /// Eight-level departure board with a labeled shade ramp.
+    Grayscale,
 }
 
 #[derive(Clone, Copy)]
 enum Pass {
     Uniform(u8),
     Draw { white: u8 },
+    Gray { phase: usize },
 }
 
-// Source: Soldered Inkplate-Arduino-library 5d2e310, EPDDriver::display1b.
-// The values are four repeated 2-bit drive commands in each pixel byte.
-const PASSES: [(Pass, usize); 11] = [
-    (Pass::Uniform(0xaa), 1),
-    (Pass::Uniform(0x55), 11),
-    (Pass::Uniform(0x00), 1),
-    (Pass::Uniform(0xaa), 11),
-    (Pass::Uniform(0x00), 1),
-    (Pass::Uniform(0x55), 11),
-    (Pass::Uniform(0x00), 1),
-    (Pass::Uniform(0xaa), 11),
+// Both Soldered full refresh modes use the panel's common cleaning sequence.
+const MONO_TAIL: [(Pass, usize); 3] = [
     (Pass::Draw { white: 0xff }, 3),
     (Pass::Draw { white: 0xaa }, 1),
     (Pass::Uniform(0x00), 1),
 ];
+
+const GRAY_TAIL: [(Pass, usize); GRAY_PHASES + 1] = {
+    let mut passes = [(Pass::Uniform(Ed052tc4::POST_REFRESH_CODE as u8 * 0x55), 1); GRAY_PHASES + 1];
+    let mut phase = 0;
+    while phase < GRAY_PHASES {
+        passes[phase] = (Pass::Gray { phase }, 1);
+        phase += 1;
+    }
+    passes
+};
+
+// One input byte contains two shades at 640-pixel resolution. The output
+// repeats each of the two drive codes twice for the 1280-pixel panel.
+const GRAY_DRIVE_BYTES: [[u8; 256]; GRAY_PHASES] = {
+    let mut table = [[0; 256]; GRAY_PHASES];
+    let mut phase = 0;
+    while phase < GRAY_PHASES {
+        let mut byte = 0;
+        while byte < 256 {
+            let left_shade = (byte >> 4) & 7;
+            let right_shade = byte & 7;
+            let left = Ed052tc4::WAVEFORM_LUT[left_shade * 2 * GRAY_PHASES + phase];
+            let right = Ed052tc4::WAVEFORM_LUT[right_shade * 2 * GRAY_PHASES + phase];
+            table[phase][byte] = ((left * 5) << 4) | (right * 5);
+            byte += 1;
+        }
+        phase += 1;
+    }
+    table
+};
+
+fn passes(pattern: MonoPattern) -> impl Iterator<Item = (Pass, usize)> {
+    let tail: &[(Pass, usize)] = match pattern {
+        MonoPattern::Grayscale => &GRAY_TAIL,
+        _ => &MONO_TAIL,
+    };
+    Ed052tc4::CLEAR_SEQUENCE.iter()
+        .map(|&(code, repeat)| (Pass::Uniform(code as u8 * 0x55), repeat))
+        .chain(tail.iter().copied())
+}
 
 impl Pass {
     fn row(self, pattern: MonoPattern, y: usize) -> Row {
@@ -70,6 +110,13 @@ impl Pass {
         let pixels = &mut row[..PIXEL_BYTES];
         match self {
             Self::Uniform(code) => pixels.fill(code),
+            Self::Gray { phase } => {
+                let start = (y / 2) * GRAY_STRIDE;
+                let image_row = &GRAY_DEPARTURES[start..start + GRAY_STRIDE];
+                for (pixel, &shade_pair) in pixels.iter_mut().zip(image_row) {
+                    *pixel = GRAY_DRIVE_BYTES[phase][usize::from(shade_pair)];
+                }
+            }
             Self::Draw { white } if pattern == MonoPattern::Departures => {
                 let start = PBM_HEADER.len() + (y / 2) * DEMO_STRIDE;
                 write_departure_pixels(pixels, &DEPARTURES[start..start + DEMO_STRIDE], white);
@@ -276,8 +323,12 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             scan_us: 0,
             row_timing: MonoRowTiming::default(),
         };
-        for (pass, repeat) in PASSES {
-            let varies_by_row = pattern == MonoPattern::Departures && matches!(pass, Pass::Draw { .. });
+        for (pass, repeat) in passes(pattern) {
+            let varies_by_row = match pass {
+                Pass::Uniform(_) => false,
+                Pass::Draw { .. } => pattern == MonoPattern::Departures,
+                Pass::Gray { .. } => true,
+            };
             let pack_row = |y| PackedMonoRow::new(&pass.row(pattern, y))
                 .map_err(|_| Inkplate5v2BusError::RowLength);
             let templates = if varies_by_row {
@@ -368,6 +419,40 @@ mod tests {
         let last = pass.row(MonoPattern::Departures, INKPLATE5V2_ROWS - 1);
         assert_eq!(last[..PIXEL_BYTES], [0xff; PIXEL_BYTES]);
         assert_eq!(last[PIXEL_BYTES..], [0; 16]);
+    }
+
+    #[test]
+    fn grayscale_refresh_uses_all_nine_phases_and_finishes_with_skip() {
+        assert_eq!(passes(MonoPattern::Grayscale).map(|(_, n)| n).sum::<usize>(), 58);
+        for (phase, (pass, repeat)) in passes(MonoPattern::Grayscale).skip(8).take(9).enumerate() {
+            assert!(matches!(pass, Pass::Gray { phase: actual } if actual == phase));
+            assert_eq!(repeat, 1);
+        }
+        assert!(matches!(passes(MonoPattern::Grayscale).last(), Some((Pass::Uniform(0xff), 1))));
+        assert_eq!(passes(MonoPattern::Departures).map(|(_, n)| n).sum::<usize>(), 53);
+    }
+
+    #[test]
+    fn grayscale_byte_order_matches_the_core_waveform_engine_for_all_shades() {
+        use epdpi::waveform::WaveformEngine;
+        const SHADES: usize = 8;
+        for (phase, drive_bytes) in GRAY_DRIVE_BYTES.iter().enumerate() {
+            for left in 0..SHADES {
+                for right in 0..SHADES {
+                    let mut logical_row = [0; INKPLATE5V2_ROW_BYTES];
+                    // Expand the two 3-bit shades into four logical Gray4 pixels.
+                    let [left, right] = [left, right].map(|value| (value * 2) as u8);
+                    let gray4 = [left << 4 | left, right << 4 | right];
+                    WaveformEngine::gray_scanline::<Ed052tc4>(&gray4, phase, &mut logical_row);
+                    let shade_pair = usize::from((left / 2) << 4 | (right / 2));
+                    assert_eq!(drive_bytes[shade_pair], logical_row[0]);
+                }
+            }
+            let pass = Pass::Gray { phase };
+            let first = pass.row(MonoPattern::Grayscale, 0);
+            assert_eq!(first, pass.row(MonoPattern::Grayscale, 1));
+            assert_eq!(first[PIXEL_BYTES..], [0; 16]);
+        }
     }
 
     #[test]

@@ -96,3 +96,40 @@ for y, route, destination, track, when in [
 # Pillow's PBM writer stores MSB-first black bits with one fixed P4 header.
 image.save(BASE / "inkplate-departures.pbm")
 image.save(BASE / "inkplate-departures.png")
+
+# Eight-level version of the same scene. Add shade to the sky, car body and
+# windscreen while preserving the original high-contrast type and details.
+gray = Image.new("L", SIZE, 7)
+mono_pixels = image.load()
+gray_pixels = gray.load()
+for y in range(310):
+    for x in range(SIZE[0]):
+        if mono_pixels[x, y]:
+            if 22 <= x <= 328 and 142 <= y <= 172:
+                gray_pixels[x, y] = 5 + (y - 142) // 11
+            continue
+        shade = 0
+        if y < 46:
+            shade = 1
+        elif 34 <= x <= 313 and 177 <= y <= 276:
+            if 191 <= x <= 296 and 187 <= y <= 227:
+                shade = 2 if y < 208 else 3
+            elif 97 <= x <= 295 and 230 <= y <= 267:
+                shade = 1 + (y - 230) // 14
+        gray_pixels[x, y] = shade
+
+draw = ImageDraw.Draw(gray)
+line((22, 305, 618, 305), 1)
+text_at(22, 312, "GRÅSKALA  /  ÅTTA NIVÅER", 11, bold=True)
+for level in range(8):
+    x = 22 + level * 75
+    draw.rectangle((x, 330, x + 70, 352), fill=level, outline=0)
+    text_at(x + 35, 336, str(level), 11, bold=True,
+            fill=7 if level < 4 else 0, anchor="mt")
+
+levels = gray.tobytes()
+packed = bytes((left << 4) | right for left, right in zip(levels[::2], levels[1::2]))
+(BASE / "inkplate-departures-gray.bin").write_bytes(packed)
+gray.point([round(min(level, 7) * 255 / 7) for level in range(256)]).save(
+    BASE / "inkplate-departures-gray.png"
+)

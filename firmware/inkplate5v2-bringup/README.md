@@ -138,8 +138,8 @@ This test produced the expected four fields in one armed run on the
 maintainer's board. See the [hardware validation record](../../docs/inkplate5v2-hardware-validation.md#first-visible-monochrome-refresh-2026-12-06).
 
 After the 240 MHz logic-only scan passes, build and flash the separate
-`mono-first-refresh` variant. It performs the same complete 53-pass
-monochrome waveform on a selected fixed image, using the previously tested
+`mono-first-refresh` variant. It performs a complete 53-pass monochrome
+or 58-pass grayscale waveform on a selected fixed image, using the previously tested
 panel-bias entry and shutdown path. The power controller verifies bias
 readbacks before asserting OE and rechecks the rails before each pass.
 The scan has a four-second software budget and the armed operation has
@@ -151,20 +151,23 @@ bash build-prepared-row-check.sh mono-first-refresh
 ```
 
 Copy `target/inkplate5v2-first-refresh.elf` to the flashing machine. At the
-`EXPERIMENTAL ONE-SHOT MONOCHROME REFRESH` prompt, send one command:
+`EXPERIMENTAL ONE-SHOT PANEL REFRESH` prompt, send one command:
 
 | Command | Expected image |
 | --- | --- |
 | `ARM FIRST REFRESH` | Black–white over white–black |
 | `ARM INVERT` | White–black over black–white |
 | `ARM DISPLAY DEMO` | Stockholm City departure board with an illustrated train and static example times |
+| `ARM GRAYSCALE` | Stockholm City in eight target shades with a labeled ramp from black (0) to white (7) |
 
-![Expected Stockholm City demo](../../epdpi-esp/assets/inkplate-departures.png)
+![Expected Stockholm City demo in grayscale](../../epdpi-esp/assets/inkplate-departures-gray.png)
 
-The demo uses a 640 × 360 one-bit bitmap at 2× scale. Each selection runs
+Both departure boards use 640 × 360 source images at 2× scale. Each selection runs
 one full update and stops after shutdown, including on scan failure.
-Expect `PASS: 53 monochrome powered passes`. Reset the ESP32 to choose
-another image. Report the actual image and complete serial output even
+Expect `PASS: 53 monochrome powered passes` or `PASS: 58 grayscale powered
+passes`. The grayscale mode uses the ED052TC4's nine drawing passes after
+the same 48 conditioning passes, followed by one uniform skip pass.
+Reset the ESP32 to choose another image. Report the actual image and complete serial output even
 if the image is blank. If shutdown is unverified, remove board power and
 capture the error before another attempt. The general display API still
 denies power-on.

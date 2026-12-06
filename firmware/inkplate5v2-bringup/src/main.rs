@@ -35,8 +35,7 @@ compile_error!("Select exactly one bring-up mode.");
 
 #[cfg(any(feature = "low-voltage-prep", feature = "pmic-bias-check"))]
 use esp_hal::{
-    dma::{DmaTxBuf},
-    dma_buffers,
+    dma_tx_buffer,
     gpio::{Flex, Pin},
 };
 
@@ -307,8 +306,7 @@ fn main() -> ! {
             peripherals.GPIO26.degrade(), peripherals.GPIO27.degrade(),
             peripherals.GPIO0.degrade(),
         ];
-        let (_, _, buffer, descriptors) = dma_buffers!(0, 336);
-        let tx_buffer = match DmaTxBuf::new(descriptors, buffer) {
+        let tx_buffer = match dma_tx_buffer!(336) {
             Ok(buffer) => buffer,
             Err(error) => {
                 esp_println::println!("I2S DMA buffer creation failed: {error:?}. Halted.");

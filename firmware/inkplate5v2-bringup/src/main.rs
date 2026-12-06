@@ -106,39 +106,47 @@ fn wait_for_next_snapshot() {
 }
 
 #[cfg(any(feature = "pmic-bias-check", feature = "board-row-check"))]
-fn wait_for_arm(rx: &mut esp_hal::uart::UartRx<'_, esp_hal::Blocking>, command: &str) -> bool {
-    let command_bytes = command.as_bytes();
+fn wait_for_arm<T: Copy>(
+    rx: &mut esp_hal::uart::UartRx<'_, esp_hal::Blocking>,
+    commands: &[(&str, T)],
+) -> Option<T> {
     // A buffered command from before the prompt must never arm the test.
     let mut byte = [0];
     for _ in 0..128 {
         if !rx.read_ready() {
             break;
         }
-        if rx.read(&mut byte).is_err() {
-            return false;
-        }
+        rx.read(&mut byte).ok()?;
     }
     if rx.read_ready() {
-        return false;
+        return None;
     }
-    esp_println::println!("To run one cycle, send {command} followed by Enter within 60 seconds.");
+    esp_println::println!("Send one of these commands followed by Enter within 60 seconds:");
+    for &(command, _) in commands {
+        esp_println::println!("  {command}");
+    }
+
     let started = Instant::now();
-    let mut received = 0;
+    let mut input = [0; 32];
+    let mut count = 0;
     while started.elapsed() < Duration::from_secs(60) {
         if !rx.read_ready() {
             core::hint::spin_loop();
             continue;
         }
-        if rx.read(&mut byte).is_err() {
-            return false;
+        rx.read(&mut byte).ok()?;
+        if matches!(byte[0], b'\r' | b'\n') {
+            return commands.iter().find_map(|&(command, value)| {
+                (command.as_bytes() == &input[..count]).then_some(value)
+            });
         }
-        match byte[0] {
-            b'\r' | b'\n' => return received == command_bytes.len(),
-            input if command_bytes.get(received) == Some(&input) => received += 1,
-            _ => return false,
+        *input.get_mut(count)? = byte[0];
+        count += 1;
+        if !commands.iter().any(|&(command, _)| command.as_bytes().starts_with(&input[..count])) {
+            return None;
         }
     }
-    false
+    None
 }
 
 #[main]
@@ -313,30 +321,46 @@ fn main() -> ! {
         esp_println::println!("Read-only power-entry preflight passed.");
 
         #[cfg(feature = "pmic-bias-check")]
-        if !wait_for_arm(&mut arming_uart, "ARM PANEL BIAS") {
+        if wait_for_arm(&mut arming_uart, &[("ARM PANEL BIAS", ())]).is_none() {
             esp_println::println!("Arming cancelled. No bias request. Halted.");
             halt();
         }
 
+        #[cfg(feature = "mono-first-refresh")]
+        let pattern = {
+            use epdpi_esp::inkplate5v2_bus::MonoPattern;
+            let commands = [
+                ("ARM FIRST REFRESH", MonoPattern::Checkerboard),
+                ("ARM INVERT", MonoPattern::InvertedCheckerboard),
+                ("ARM DISPLAY DEMO", MonoPattern::Departures),
+            ];
+            let Some(pattern) = wait_for_arm(&mut arming_uart, &commands) else {
+                esp_println::println!("Arming cancelled. Halted.");
+                halt();
+            };
+            esp_println::println!("Starting armed monochrome refresh: {pattern:?}.");
+            pattern
+        };
+
         #[cfg(feature = "board-row-check")]
         let mut watchdog = {
             use esp_hal::timer::timg::{MwdtStage, TimerGroup};
-            let (command, timeout) = if cfg!(feature = "mono-first-refresh") {
-                ("ARM FIRST REFRESH", Duration::from_secs(8))
-            } else if cfg!(feature = "mono-dry-check") {
-                ("ARM MONO DRY RUN", Duration::from_secs(30))
-            } else {
-                ("ARM BOARD ROW", Duration::from_secs(2))
-            };
-            if !wait_for_arm(&mut arming_uart, command) {
-                esp_println::println!("Arming cancelled. Halted.");
-                halt();
-            }
-            if cfg!(feature = "mono-first-refresh") {
-                esp_println::println!("Starting armed monochrome refresh.");
-            } else {
+            #[cfg(feature = "mono-first-refresh")]
+            let timeout = Duration::from_secs(8);
+            #[cfg(not(feature = "mono-first-refresh"))]
+            let timeout = {
+                let (command, timeout) = if cfg!(feature = "mono-dry-check") {
+                    ("ARM MONO DRY RUN", Duration::from_secs(30))
+                } else {
+                    ("ARM BOARD ROW", Duration::from_secs(2))
+                };
+                if wait_for_arm(&mut arming_uart, &[(command, ())]).is_none() {
+                    esp_println::println!("Arming cancelled. Halted.");
+                    halt();
+                }
                 esp_println::println!("Starting logic-only scan diagnostic.");
-            }
+                timeout
+            };
             let mut watchdog = TimerGroup::new(peripherals.TIMG0).wdt;
             watchdog.set_timeout(MwdtStage::Stage0, timeout);
             watchdog.enable();
@@ -375,7 +399,7 @@ fn main() -> ! {
         {
             #[cfg(feature = "mono-first-refresh")]
             let (result, shutdown) = {
-                let check = bus.check_mono_refresh();
+                let check = bus.check_mono_pattern(pattern);
                 (check.scan, check.shutdown)
             };
             #[cfg(not(feature = "mono-first-refresh"))]

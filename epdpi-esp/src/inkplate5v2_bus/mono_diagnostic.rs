@@ -24,10 +24,28 @@ impl PackedMonoRow {
     }
 }
 
+const DEMO_WIDTH: usize = 640;
+const DEMO_HEIGHT: usize = INKPLATE5V2_ROWS / 2;
+const DEMO_STRIDE: usize = DEMO_WIDTH / 8;
+const PBM_HEADER: &[u8] = b"P4\n640 360\n";
+const DEPARTURES: &[u8; PBM_HEADER.len() + DEMO_HEIGHT * DEMO_STRIDE] =
+    include_bytes!("../../assets/inkplate-departures.pbm");
+
+/// Fixed target images supported by the one-shot monochrome diagnostic.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MonoPattern {
+    /// Black-white on the top row of fields, white-black on the bottom.
+    Checkerboard,
+    /// The complement of the original four fields.
+    InvertedCheckerboard,
+    /// Static departure board with an illustrated commuter train.
+    Departures,
+}
+
 #[derive(Clone, Copy)]
 enum Pass {
     Uniform(u8),
-    Checkerboard { white: u8 },
+    Draw { white: u8 },
 }
 
 // Source: Soldered Inkplate-Arduino-library 5d2e310, EPDDriver::display1b.
@@ -41,26 +59,42 @@ const PASSES: [(Pass, usize); 11] = [
     (Pass::Uniform(0x55), 11),
     (Pass::Uniform(0x00), 1),
     (Pass::Uniform(0xaa), 11),
-    (Pass::Checkerboard { white: 0xff }, 3),
-    (Pass::Checkerboard { white: 0xaa }, 1),
+    (Pass::Draw { white: 0xff }, 3),
+    (Pass::Draw { white: 0xaa }, 1),
     (Pass::Uniform(0x00), 1),
 ];
 
 impl Pass {
-    fn rows(self) -> [Row; 2] {
-        let mut rows = [[0; INKPLATE5V2_ROW_BYTES]; 2];
-        for (index, row) in rows.iter_mut().enumerate() {
-            match self {
-                Self::Uniform(code) => row[..PIXEL_BYTES].fill(code),
-                Self::Checkerboard { white } => {
-                    let [left, right] = if index == 0 { [0x55, white] } else { [white, 0x55] };
-                    let (left_half, right_half) = row[..PIXEL_BYTES].split_at_mut(PIXEL_BYTES / 2);
-                    left_half.fill(left);
-                    right_half.fill(right);
-                }
+    fn row(self, pattern: MonoPattern, y: usize) -> Row {
+        let mut row = [0; INKPLATE5V2_ROW_BYTES];
+        let pixels = &mut row[..PIXEL_BYTES];
+        match self {
+            Self::Uniform(code) => pixels.fill(code),
+            Self::Draw { white } if pattern == MonoPattern::Departures => {
+                let start = PBM_HEADER.len() + (y / 2) * DEMO_STRIDE;
+                write_departure_pixels(pixels, &DEPARTURES[start..start + DEMO_STRIDE], white);
+            }
+            Self::Draw { white } => {
+                let inverted = pattern == MonoPattern::InvertedCheckerboard;
+                let left_is_black = (y < INKPLATE5V2_ROWS / 2) != inverted;
+                let [left, right] = if left_is_black { [0x55, white] } else { [white, 0x55] };
+                let (left_half, right_half) = pixels.split_at_mut(PIXEL_BYTES / 2);
+                left_half.fill(left);
+                right_half.fill(right);
             }
         }
-        rows
+        row
+    }
+}
+
+// PBM stores black as 1, most significant bit first. Each source pixel
+// becomes two adjacent 2-bit drive codes and is traced on two panel rows.
+fn write_departure_pixels(pixels: &mut [u8], bitmap: &[u8], white: u8) {
+    let white = white & 0x0f;
+    let pairs = [white << 4 | white, white << 4 | 5, 0x50 | white, 0x55];
+    let (groups, _) = pixels.as_chunks_mut::<4>();
+    for (group, &byte) in groups.iter_mut().zip(bitmap) {
+        *group = [6, 4, 2, 0].map(|shift| pairs[usize::from((byte >> shift) & 3)]);
     }
 }
 
@@ -179,7 +213,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
 
     fn run_mono_dry(&mut self) -> ScanResult<I2C::Error, P::Error, TX::Error> {
         self.prepare_logic_row_diagnostic()?;
-        self.scan_mono(false)
+        self.scan_mono(false, MonoPattern::Checkerboard)
     }
 
     /// Run one supervised, fixed-pattern refresh, then shut down the panel.
@@ -187,6 +221,16 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     /// This does not expose a powered bus or unlock the general display API.
     #[cfg(feature = "inkplate-mono-refresh")]
     pub fn check_mono_refresh(&mut self) -> MonoRefreshCheck<I2C::Error, P::Error, TX::Error> {
+        self.check_mono_pattern(MonoPattern::Checkerboard)
+    }
+
+    /// Show the selected fixed image using the supervised one-shot refresh.
+    /// The caller must arm it explicitly and supervise it with a watchdog.
+    #[cfg(feature = "inkplate-mono-refresh")]
+    pub fn check_mono_pattern(
+        &mut self,
+        pattern: MonoPattern,
+    ) -> MonoRefreshCheck<I2C::Error, P::Error, TX::Error> {
         if self.faulted {
             return MonoRefreshCheck {
                 scan: Err(Inkplate5v2BusError::Faulted),
@@ -194,7 +238,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             };
         }
         self.mono_row_timing = MonoRowTiming::default();
-        let scan = self.run_mono_refresh();
+        let scan = self.run_mono_refresh(pattern);
         let shutdown = if self.power.state() == super::PowerState::Uninitialized {
             Ok(())
         } else {
@@ -207,11 +251,11 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     }
 
     #[cfg(feature = "inkplate-mono-refresh")]
-    fn run_mono_refresh(&mut self) -> ScanResult<I2C::Error, P::Error, TX::Error> {
+    fn run_mono_refresh(&mut self, pattern: MonoPattern) -> ScanResult<I2C::Error, P::Error, TX::Error> {
         self.prepare_logic_row_diagnostic()?;
         self.power.prepare_bias_power_good().map_err(Inkplate5v2BusError::Power)?;
         self.power.ramp_after_logic(true).map_err(Inkplate5v2BusError::Power)?;
-        self.scan_mono(true)
+        self.scan_mono(true, pattern)
     }
 
     fn verify_mono_power(&mut self, powered: bool) -> super::Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
@@ -223,7 +267,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         }
     }
 
-    fn scan_mono(&mut self, powered: bool) -> ScanResult<I2C::Error, P::Error, TX::Error> {
+    fn scan_mono(&mut self, powered: bool, pattern: MonoPattern) -> ScanResult<I2C::Error, P::Error, TX::Error> {
         let started = self.power.now_us();
         let mut timing = MonoDryTiming {
             passes: 0,
@@ -233,20 +277,32 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             row_timing: MonoRowTiming::default(),
         };
         for (pass, repeat) in PASSES {
-            let [top, bottom] = pass.rows();
-            let top = PackedMonoRow::new(&top).map_err(|_| Inkplate5v2BusError::RowLength)?;
-            let bottom = PackedMonoRow::new(&bottom).map_err(|_| Inkplate5v2BusError::RowLength)?;
-            let rows = [top, bottom];
+            let varies_by_row = pattern == MonoPattern::Departures && matches!(pass, Pass::Draw { .. });
+            let pack_row = |y| PackedMonoRow::new(&pass.row(pattern, y))
+                .map_err(|_| Inkplate5v2BusError::RowLength);
+            let templates = if varies_by_row {
+                None
+            } else {
+                Some([pack_row(0)?, pack_row(INKPLATE5V2_ROWS / 2)?])
+            };
             for _ in 0..repeat {
                 self.verify_mono_power(powered)?;
                 let start = self.power.now_us();
                 self.start_frame_inner()?;
+                let mut image_row = PackedMonoRow([0; INKPLATE5V2_ROW_BYTES]);
                 for y in 0..INKPLATE5V2_ROWS {
                     #[cfg(feature = "inkplate-mono-refresh")]
                     if powered && self.power.now_us().saturating_sub(started) >= POWERED_SCAN_BUDGET_US {
                         return Err(Inkplate5v2BusError::ScanTimedOut);
                     }
-                    let row = &rows[usize::from(y >= INKPLATE5V2_ROWS / 2)];
+                    let row = if let Some(rows) = &templates {
+                        &rows[usize::from(y >= INKPLATE5V2_ROWS / 2)]
+                    } else {
+                        if y % 2 == 0 {
+                            image_row = pack_row(y)?;
+                        }
+                        &image_row
+                    };
                     self.write_row_using(INKPLATE5V2_ROW_BYTES, |tx| tx.stage_packed_row(row))?;
                     self.next_row_inner()?;
                 }
@@ -275,7 +331,9 @@ mod tests {
 
     #[test]
     fn prepacked_mono_rows_have_the_expected_wire_layout() -> Result<(), crate::i2s_parallel::PackError> {
-        let [top, bottom] = Pass::Checkerboard { white: 0xaa }.rows();
+        let pass = Pass::Draw { white: 0xaa };
+        let top = pass.row(MonoPattern::Checkerboard, 0);
+        let bottom = pass.row(MonoPattern::Checkerboard, INKPLATE5V2_ROWS / 2);
         let top = PackedMonoRow::new(&top)?;
         let bottom = PackedMonoRow::new(&bottom)?;
         for (row, left, right) in [(top, 0xaa, 0x55), (bottom, 0x55, 0xaa)] {
@@ -285,6 +343,31 @@ mod tests {
             assert_eq!(bytes[320..], [0; 16]);
         }
         Ok(())
+    }
+
+    #[test]
+    fn inverse_checkerboard_switches_every_field_in_both_drawing_phases() {
+        for white in [0xff, 0xaa] {
+            let pass = Pass::Draw { white };
+            let top = pass.row(MonoPattern::InvertedCheckerboard, 0);
+            let bottom = pass.row(MonoPattern::InvertedCheckerboard, INKPLATE5V2_ROWS - 1);
+            assert_eq!([top[0], top[160], bottom[0], bottom[160]], [white, 0x55, 0x55, white]);
+        }
+    }
+
+    #[test]
+    fn demo_bitmap_preserves_black_white_and_pixel_order() {
+        assert_eq!(&DEPARTURES[..PBM_HEADER.len()], PBM_HEADER);
+        let mut bytes = [0; 4];
+        write_departure_pixels(&mut bytes, &[0b10_00_01_11], 0xaa);
+        assert_eq!(bytes, [0x5a, 0xaa, 0xa5, 0x55]);
+        let pass = Pass::Draw { white: 0xff };
+        let first = pass.row(MonoPattern::Departures, 0);
+        assert_eq!(first, pass.row(MonoPattern::Departures, 1));
+        assert_eq!(first[..PIXEL_BYTES], [0x55; PIXEL_BYTES]);
+        let last = pass.row(MonoPattern::Departures, INKPLATE5V2_ROWS - 1);
+        assert_eq!(last[..PIXEL_BYTES], [0xff; PIXEL_BYTES]);
+        assert_eq!(last[PIXEL_BYTES..], [0; 16]);
     }
 
     #[test]
@@ -301,9 +384,13 @@ mod tests {
 
     #[test]
     fn monochrome_pattern_uses_both_vendor_drawing_passes() {
-        let [top, bottom] = Pass::Checkerboard { white: 0xff }.rows();
+        let pass = Pass::Draw { white: 0xff };
+        let top = pass.row(MonoPattern::Checkerboard, 0);
+        let bottom = pass.row(MonoPattern::Checkerboard, INKPLATE5V2_ROWS / 2);
         assert_eq!([top[0], top[160], bottom[0], bottom[160]], [0x55, 0xff, 0xff, 0x55]);
-        let [top, bottom] = Pass::Checkerboard { white: 0xaa }.rows();
+        let pass = Pass::Draw { white: 0xaa };
+        let top = pass.row(MonoPattern::Checkerboard, 0);
+        let bottom = pass.row(MonoPattern::Checkerboard, INKPLATE5V2_ROWS / 2);
         assert_eq!([top[0], top[160], bottom[0], bottom[160]], [0x55, 0xaa, 0xaa, 0x55]);
         assert_eq!(top[320..], [0; 16]);
     }

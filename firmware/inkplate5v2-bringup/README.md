@@ -139,7 +139,7 @@ maintainer's board. See the [hardware validation record](../../docs/inkplate5v2-
 
 After the 240 MHz logic-only scan passes, build and flash the separate
 `mono-first-refresh` variant. It performs the same complete 53-pass
-monochrome waveform on a fixed checkerboard, using the previously tested
+monochrome waveform on a selected fixed image, using the previously tested
 panel-bias entry and shutdown path. The power controller verifies bias
 readbacks before asserting OE and rechecks the rails before each pass.
 The scan has a four-second software budget and the armed operation has
@@ -151,13 +151,23 @@ bash build-prepared-row-check.sh mono-first-refresh
 ```
 
 Copy `target/inkplate5v2-first-refresh.elf` to the flashing machine. At the
-`EXPERIMENTAL ONE-SHOT MONOCHROME REFRESH` prompt, send
-`ARM FIRST REFRESH` once. The test stops after shutdown, including on scan
-failure. Expect a visible four-quadrant checkerboard and
-`PASS: 53 monochrome powered passes`. Report the actual image and complete
-serial output even if the image is blank. If shutdown is unverified,
-remove board power and capture the error before another attempt. The
-general display API still denies power-on.
+`EXPERIMENTAL ONE-SHOT MONOCHROME REFRESH` prompt, send one command:
+
+| Command | Expected image |
+| --- | --- |
+| `ARM FIRST REFRESH` | Black–white over white–black |
+| `ARM INVERT` | White–black over black–white |
+| `ARM DISPLAY DEMO` | Stockholm City departure board with an illustrated train and static example times |
+
+![Expected Stockholm City demo](../../epdpi-esp/assets/inkplate-departures.png)
+
+The demo uses a 640 × 360 one-bit bitmap at 2× scale. Each selection runs
+one full update and stops after shutdown, including on scan failure.
+Expect `PASS: 53 monochrome powered passes`. Reset the ESP32 to choose
+another image. Report the actual image and complete serial output even
+if the image is blank. If shutdown is unverified, remove board power and
+capture the error before another attempt. The general display API still
+denies power-on.
 
 ## Repeated low-voltage test
 

@@ -49,7 +49,7 @@ pub const INKPLATE5V2_ROWS: usize = 720;
 #[cfg(feature = "inkplate-mono-dry")]
 mod mono_diagnostic;
 #[cfg(feature = "inkplate-mono-dry")]
-pub use mono_diagnostic::{MonoDryTiming, MonoRowTiming, PackedMonoRow, PhaseTiming};
+pub use mono_diagnostic::{MonoDryTiming, MonoPattern, MonoRowTiming, PackedMonoRow, PhaseTiming};
 #[cfg(feature = "inkplate-mono-refresh")]
 pub use mono_diagnostic::MonoRefreshCheck;
 #[cfg(feature = "inkplate-mono-dry")]
@@ -1486,6 +1486,20 @@ mod tests {
         assert_eq!(i2c.regs0[0x46] & 0x80, 0);
         assert_eq!(i2c.regs0[2] & 0x3f, 0);
         assert_eq!(i2c.regs0[3] & 1, 0);
+    }
+
+    #[cfg(feature = "inkplate-mono-refresh")]
+    #[test]
+    fn both_new_images_complete_the_powered_waveform() {
+        for pattern in [MonoPattern::InvertedCheckerboard, MonoPattern::Departures] {
+            let mut bus = bus();
+            let check = bus.check_mono_pattern(pattern);
+            check.shutdown.unwrap();
+            let timing = check.scan.unwrap();
+            assert_eq!(timing.passes, 53);
+            assert_eq!(timing.row_timing.rows, 53 * INKPLATE5V2_ROWS);
+            assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
+        }
     }
 
     #[cfg(feature = "inkplate-mono-refresh")]

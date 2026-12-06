@@ -318,3 +318,12 @@ requested. Shutdown readbacks passed with PWR_GOOD low and the clock
 gate off. The pinned HAL defaults to 80 MHz on ESP32. The 240 MHz dry
 image compares CPU overhead while using the same requested I2S rate
 and waveform.
+
+## 240 MHz monochrome dry waveform, 2026-12-06
+
+The `e024129` image completed all 38,160 rows in 2,283,244 us.
+Pass times were 37,267–37,854 us. Phase totals for stage, priming, TX,
+reclaim and latch were 95,420, 324,673, 896,900, 76,614 and 356,236 us.
+Another 533,401 us fell outside the measured phases. No bias was
+requested and shutdown readbacks passed. The first visible refresh uses
+this CPU setting and the same prepared-start monochrome waveform.

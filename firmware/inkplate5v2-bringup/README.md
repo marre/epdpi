@@ -132,6 +132,30 @@ before arming with the same command. This variant uses the same 53 passes,
 prepacked rows, requested I2S sample rate and logic-only power path.
 Compare the timing block to the default 80 MHz run.
 
+## Experimental first visible refresh
+
+After the 240 MHz logic-only scan passes, build and flash the separate
+`mono-first-refresh` variant. It performs the same complete 53-pass
+monochrome waveform on a fixed checkerboard, using the previously tested
+panel-bias entry and shutdown path. The power controller verifies bias
+readbacks before asserting OE and rechecks the rails before each pass.
+The scan has a four-second software budget and the armed operation has
+an eight-second watchdog. A watchdog reset runs boot preflight before
+accepting any new command.
+
+```sh
+bash build-prepared-row-check.sh mono-first-refresh
+```
+
+Copy `target/inkplate5v2-first-refresh.elf` to the flashing machine. At the
+`EXPERIMENTAL ONE-SHOT MONOCHROME REFRESH` prompt, send
+`ARM FIRST REFRESH` once. The test stops after shutdown, including on scan
+failure. Expect a visible four-quadrant checkerboard and
+`PASS: 53 monochrome powered passes`. Report the actual image and complete
+serial output even if the image is blank. If shutdown is unverified,
+remove board power and capture the error before another attempt. The
+general display API still denies power-on.
+
 ## Repeated low-voltage test
 
 Only after the read-only and single-cycle tests succeed, build and flash

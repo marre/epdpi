@@ -169,13 +169,15 @@ fn main() -> ! {
     esp_println::println!("Display scanning DISABLED; experimental panel bias diagnostic.");
     #[cfg(feature = "board-row-check")]
     {
-        let mode = if cfg!(feature = "mono-dry-check") {
-            "MONOCHROME DRY RUN, 53 PASSES"
+        let mode = if cfg!(feature = "mono-first-refresh") {
+            "EXPERIMENTAL ONE-SHOT MONOCHROME REFRESH"
+        } else if cfg!(feature = "mono-dry-check") {
+            "MONOCHROME DRY RUN, 53 PASSES; LOGIC SUPPLY ONLY; OE OFF"
         } else {
-            "ONE-SHOT BOARD ROW CHECK"
+            "ONE-SHOT BOARD ROW CHECK; LOGIC SUPPLY ONLY; OE OFF"
         };
         esp_println::println!(
-            "Mode: {mode}; LOGIC SUPPLY ONLY; OE OFF. Reset: {:?}",
+            "Mode: {mode}. Reset: {:?}",
             esp_hal::system::reset_reason(),
         );
     }
@@ -319,7 +321,9 @@ fn main() -> ! {
         #[cfg(feature = "board-row-check")]
         let mut watchdog = {
             use esp_hal::timer::timg::{MwdtStage, TimerGroup};
-            let (command, timeout) = if cfg!(feature = "mono-dry-check") {
+            let (command, timeout) = if cfg!(feature = "mono-first-refresh") {
+                ("ARM FIRST REFRESH", Duration::from_secs(8))
+            } else if cfg!(feature = "mono-dry-check") {
                 ("ARM MONO DRY RUN", Duration::from_secs(30))
             } else {
                 ("ARM BOARD ROW", Duration::from_secs(2))
@@ -328,7 +332,11 @@ fn main() -> ! {
                 esp_println::println!("Arming cancelled. Halted.");
                 halt();
             }
-            esp_println::println!("Starting logic-only scan diagnostic.");
+            if cfg!(feature = "mono-first-refresh") {
+                esp_println::println!("Starting armed monochrome refresh.");
+            } else {
+                esp_println::println!("Starting logic-only scan diagnostic.");
+            }
             let mut watchdog = TimerGroup::new(peripherals.TIMG0).wdt;
             watchdog.set_timeout(MwdtStage::Stage0, timeout);
             watchdog.enable();
@@ -365,12 +373,27 @@ fn main() -> ! {
 
         #[cfg(feature = "mono-dry-check")]
         {
+            #[cfg(feature = "mono-first-refresh")]
+            let (result, shutdown) = {
+                let check = bus.check_mono_refresh();
+                (check.scan, check.shutdown)
+            };
+            #[cfg(not(feature = "mono-first-refresh"))]
             let result = bus.check_mono_dry();
             let final_snapshot = bus.inspect();
             watchdog.disable();
             match final_snapshot.as_ref() {
                 Ok(snapshot) => log_snapshot(*snapshot),
                 Err(error) => esp_println::println!("Final PCAL readback failed: {error:?}"),
+            }
+            #[cfg(feature = "mono-first-refresh")]
+            if let Err(error) = shutdown {
+                esp_println::println!("FAIL: shutdown unverified: {error:?}");
+                if let Err(scan_error) = result {
+                    esp_println::println!("Scan error: {scan_error:?}");
+                }
+                esp_println::println!("PMIC fault evidence: {:?}", bus.power().pmic_fault_snapshot());
+                halt();
             }
             match (result, final_snapshot) {
                 (Ok(timing), Ok(snapshot)) if !snapshot.pgood_pin_high() && !snapshot.clock_enabled() => {
@@ -386,13 +409,18 @@ fn main() -> ! {
                         "Outside measured row phases: {} us",
                         timing.scan_us.saturating_sub(row.total_us()),
                     );
+                    let (kind, status) = if cfg!(feature = "mono-first-refresh") {
+                        ("powered", "shutdown verified")
+                    } else {
+                        ("dry", "bias never requested; shutdown verified")
+                    };
                     esp_println::println!(
-                        "PASS: {} monochrome dry passes; min/max={} / {} us; scan={} us; bias never requested; shutdown verified.",
+                        "PASS: {} monochrome {kind} passes; min/max={} / {} us; scan={} us; {status}.",
                         timing.passes, timing.min_pass_us, timing.max_pass_us, timing.scan_us,
                     );
                 }
                 (Err(error), _) => {
-                    esp_println::println!("FAIL: monochrome dry run: {error:?}");
+                    esp_println::println!("FAIL: monochrome scan: {error:?}");
                     esp_println::println!("PMIC fault evidence: {:?}", bus.power().pmic_fault_snapshot());
                 }
                 _ => esp_println::println!("FAIL: final shutdown readback."),

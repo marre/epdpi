@@ -1,4 +1,4 @@
-//! Logic-only rehearsal of Soldered's Inkplate5V2 `display1b()` waveform.
+//! One-shot diagnostics for Soldered's Inkplate5V2 `display1b()` waveform.
 
 use super::{
     I2c, Inkplate5v2Bus, Inkplate5v2BusError, Inkplate5v2ControlPin, Inkplate5v2Dma,
@@ -143,14 +143,30 @@ pub struct MonoDryTiming {
     pub row_timing: MonoRowTiming,
 }
 
-type DryResult<I, P, T> = Result<MonoDryTiming, Inkplate5v2BusError<I, P, T>>;
+type ScanResult<I, P, T> = Result<MonoDryTiming, Inkplate5v2BusError<I, P, T>>;
+
+/// Report the scan and shutdown separately so a scan failure cannot hide
+/// an unverified shutdown.
+#[cfg(feature = "inkplate-mono-refresh")]
+pub struct MonoRefreshCheck<I, P, T> {
+    /// Completed scan timing or the first preparation/scan failure.
+    pub scan: ScanResult<I, P, T>,
+    /// Power-off and pad-release result.
+    pub shutdown: super::Inkplate5v2Result<I, P, T>,
+}
+
+// The logic-only 240 MHz run took 2.28 seconds. Bound an experimental
+// energized run with margin for power checks. This is a diagnostic
+// deadline, not a panel waveform specification.
+#[cfg(feature = "inkplate-mono-refresh")]
+const POWERED_SCAN_BUDGET_US: u64 = 4_000_000;
 
 impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     Inkplate5v2Bus<TX, I2C, DELAY, P>
 {
     /// Run one complete monochrome waveform with logic power only.
     /// The caller must arm the diagnostic and supervise it with a watchdog.
-    pub fn check_mono_dry(&mut self) -> DryResult<I2C::Error, P::Error, TX::Error> {
+    pub fn check_mono_dry(&mut self) -> ScanResult<I2C::Error, P::Error, TX::Error> {
         if self.faulted {
             return Err(Inkplate5v2BusError::Faulted);
         }
@@ -161,8 +177,53 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         shutdown.and(result)
     }
 
-    fn run_mono_dry(&mut self) -> DryResult<I2C::Error, P::Error, TX::Error> {
+    fn run_mono_dry(&mut self) -> ScanResult<I2C::Error, P::Error, TX::Error> {
         self.prepare_logic_row_diagnostic()?;
+        self.scan_mono(false)
+    }
+
+    /// Run one supervised, fixed-pattern refresh, then shut down the panel.
+    /// The caller must obtain explicit operator arming and start a watchdog.
+    /// This does not expose a powered bus or unlock the general display API.
+    #[cfg(feature = "inkplate-mono-refresh")]
+    pub fn check_mono_refresh(&mut self) -> MonoRefreshCheck<I2C::Error, P::Error, TX::Error> {
+        if self.faulted {
+            return MonoRefreshCheck {
+                scan: Err(Inkplate5v2BusError::Faulted),
+                shutdown: Err(Inkplate5v2BusError::Faulted),
+            };
+        }
+        self.mono_row_timing = MonoRowTiming::default();
+        let scan = self.run_mono_refresh();
+        let shutdown = if self.power.state() == super::PowerState::Uninitialized {
+            Ok(())
+        } else {
+            // Use the bias diagnostic's cleanup, including restoration of
+            // the PWR_GOOD pull after the awake-off checks have passed.
+            self.shutdown_inner(false, true)
+        };
+        self.faulted = true;
+        MonoRefreshCheck { scan, shutdown }
+    }
+
+    #[cfg(feature = "inkplate-mono-refresh")]
+    fn run_mono_refresh(&mut self) -> ScanResult<I2C::Error, P::Error, TX::Error> {
+        self.prepare_logic_row_diagnostic()?;
+        self.power.prepare_bias_power_good().map_err(Inkplate5v2BusError::Power)?;
+        self.power.ramp_after_logic(true).map_err(Inkplate5v2BusError::Power)?;
+        self.scan_mono(true)
+    }
+
+    fn verify_mono_power(&mut self, powered: bool) -> super::Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
+        if powered {
+            self.power.verify_live_rails().map_err(Inkplate5v2BusError::Power)
+        } else {
+            self.power.verify_logic_ready(true).map_err(Inkplate5v2BusError::Power)?;
+            Ok(())
+        }
+    }
+
+    fn scan_mono(&mut self, powered: bool) -> ScanResult<I2C::Error, P::Error, TX::Error> {
         let started = self.power.now_us();
         let mut timing = MonoDryTiming {
             passes: 0,
@@ -177,10 +238,14 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             let bottom = PackedMonoRow::new(&bottom).map_err(|_| Inkplate5v2BusError::RowLength)?;
             let rows = [top, bottom];
             for _ in 0..repeat {
-                self.power.verify_logic_ready(true).map_err(Inkplate5v2BusError::Power)?;
+                self.verify_mono_power(powered)?;
                 let start = self.power.now_us();
                 self.start_frame_inner()?;
                 for y in 0..INKPLATE5V2_ROWS {
+                    #[cfg(feature = "inkplate-mono-refresh")]
+                    if powered && self.power.now_us().saturating_sub(started) >= POWERED_SCAN_BUDGET_US {
+                        return Err(Inkplate5v2BusError::ScanTimedOut);
+                    }
                     let row = &rows[usize::from(y >= INKPLATE5V2_ROWS / 2)];
                     self.write_row_using(INKPLATE5V2_ROW_BYTES, |tx| tx.stage_packed_row(row))?;
                     self.next_row_inner()?;
@@ -192,10 +257,12 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                 timing.max_pass_us = timing.max_pass_us.max(elapsed);
                 // Return SPV low for the logic-only power readback before the
                 // next pass. It stays low in the final prepared state as well.
-                self.power.set_spv(false).map_err(Inkplate5v2BusError::Power)?;
+                if !powered {
+                    self.power.set_spv(false).map_err(Inkplate5v2BusError::Power)?;
+                }
             }
         }
-        self.power.verify_logic_ready(true).map_err(Inkplate5v2BusError::Power)?;
+        self.verify_mono_power(powered)?;
         timing.scan_us = self.power.now_us().saturating_sub(started);
         timing.row_timing = core::mem::take(&mut self.mono_row_timing);
         Ok(timing)

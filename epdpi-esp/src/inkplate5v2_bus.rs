@@ -50,6 +50,8 @@ pub const INKPLATE5V2_ROWS: usize = 720;
 mod mono_diagnostic;
 #[cfg(feature = "inkplate-mono-dry")]
 pub use mono_diagnostic::{MonoDryTiming, MonoRowTiming, PackedMonoRow, PhaseTiming};
+#[cfg(feature = "inkplate-mono-refresh")]
+pub use mono_diagnostic::MonoRefreshCheck;
 #[cfg(feature = "inkplate-mono-dry")]
 use mono_diagnostic::profile_now_us;
 
@@ -280,6 +282,9 @@ pub enum Inkplate5v2BusError<I2C, GPIO, DMA> {
     NotPowered,
     /// A previous error leaves the board state uncertain.
     Faulted,
+    /// The one-shot monochrome scan exceeded its time budget.
+    #[cfg(feature = "inkplate-mono-refresh")]
+    ScanTimedOut,
     /// Physical driver enable is locked pending hardware validation.
     HardwareNotValidated,
 }
@@ -288,11 +293,14 @@ pub enum Inkplate5v2BusError<I2C, GPIO, DMA> {
 pub type Inkplate5v2Result<I2cError, PinError, DmaError> =
     Result<(), Inkplate5v2BusError<I2cError, PinError, DmaError>>;
 
+#[cfg(feature = "inkplate-bias-diagnostic")]
+type PanelBiasResult<I2cError, PinError, DmaError> =
+    Result<crate::inkplate5v2_power::PanelBiasSnapshot, Inkplate5v2BusError<I2cError, PinError, DmaError>>;
+
 /// Ramp result and shutdown result are kept even when both operations fail.
 #[cfg(feature = "inkplate-bias-diagnostic")]
 pub struct PanelBiasCheck<I2cError, PinError, DmaError> {
-    pub ramp: Result<crate::inkplate5v2_power::PanelBiasSnapshot,
-                     Inkplate5v2BusError<I2cError, PinError, DmaError>>,
+    pub ramp: PanelBiasResult<I2cError, PinError, DmaError>,
     pub shutdown: Inkplate5v2Result<I2cError, PinError, DmaError>,
 }
 
@@ -491,8 +499,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     #[cfg(feature = "inkplate-bias-diagnostic")]
     async fn check_panel_bias_ramp(
         &mut self,
-    ) -> Result<crate::inkplate5v2_power::PanelBiasSnapshot,
-                Inkplate5v2BusError<I2C::Error, P::Error, TX::Error>> {
+    ) -> PanelBiasResult<I2C::Error, P::Error, TX::Error> {
         self.prepare_sequence(false).await?;
         self.power.enable_logic_supply().await.map_err(Inkplate5v2BusError::Power)?;
         self.power.prepare_bias_power_good().await.map_err(Inkplate5v2BusError::Power)?;
@@ -1451,6 +1458,73 @@ mod tests {
                 assert!(matches!(value, 0 | 0x20));
             }
         }
+    }
+
+    #[cfg(feature = "inkplate-mono-refresh")]
+    #[test]
+    fn armed_mono_refresh_is_one_shot_and_releases_the_panel() {
+        let mut i2c = FakeI2c::fresh();
+        i2c.pgood_requires_pullup = true;
+        i2c.pgood_releases_in_sleep = true;
+        let mut bus = bus_with_i2c(i2c);
+        assert!(matches!(bus.set_power(true), Err(Inkplate5v2BusError::HardwareNotValidated)));
+        let check = bus.check_mono_refresh();
+        let timing = check.scan.unwrap();
+        check.shutdown.unwrap();
+        assert_eq!(timing.passes, 53);
+        assert_eq!(timing.row_timing.rows, 53 * INKPLATE5V2_ROWS);
+        assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
+        assert!(matches!(bus.check_mono_refresh().scan, Err(Inkplate5v2BusError::Faulted)));
+
+        let (tx, power, pins) = bus.release();
+        assert!(tx.released && pins.ckv.released && pins.sph.released && pins.le.released);
+        let (i2c, _) = power.release();
+        assert!(i2c.writes.iter().any(|&(address, reg, value)|
+            (address, reg) == (0x20, 2) && value & 0x31 == 0x31
+        ));
+        assert_eq!(i2c.pmic_enable, 0);
+        assert_eq!(i2c.regs0[0x46] & 0x80, 0);
+        assert_eq!(i2c.regs0[2] & 0x3f, 0);
+        assert_eq!(i2c.regs0[3] & 1, 0);
+    }
+
+    #[cfg(feature = "inkplate-mono-refresh")]
+    #[test]
+    fn armed_mono_refresh_contains_a_dma_failure() {
+        let mut bus = bus();
+        bus.tx.fail_send = true;
+        let check = bus.check_mono_refresh();
+        assert!(matches!(check.scan, Err(Inkplate5v2BusError::Dma(BusFault))));
+        check.shutdown.unwrap();
+        assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
+        assert!(bus.tx.released);
+        assert_eq!(bus.tx.transmissions, 0);
+        let (_, power, _) = bus.release();
+        let (i2c, _) = power.release();
+        assert_eq!(i2c.pmic_enable, 0);
+        assert_eq!(i2c.regs0[2] & 0x3f, 0);
+        assert_eq!(i2c.regs0[3] & 1, 0);
+    }
+
+    #[cfg(feature = "inkplate-mono-refresh")]
+    #[test]
+    fn armed_mono_refresh_never_asserts_oe_without_pgood() {
+        let i2c = FakeI2c::fresh();
+        i2c.rails_ready.set(false);
+        let mut bus = bus_with_i2c(i2c);
+        let check = bus.check_mono_refresh();
+        assert!(matches!(
+            check.scan,
+            Err(Inkplate5v2BusError::Power(PowerError::PowerGoodTimeout(0)))
+        ));
+        check.shutdown.unwrap();
+        assert_eq!(bus.tx.transmissions, 0);
+        let (_, power, _) = bus.release();
+        let (i2c, _) = power.release();
+        assert!(i2c.writes.iter().all(|&(address, reg, value)|
+            (address, reg) != (0x20, 2) || value & 1 == 0
+        ));
+        assert_eq!(i2c.pmic_enable, 0);
     }
 
     // Exercise the internal sequencing helper in isolation, with a fake DMA

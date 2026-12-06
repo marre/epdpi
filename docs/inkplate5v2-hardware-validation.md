@@ -230,3 +230,19 @@ The test kept the I2S clock and data unrouted and made no panel power or
 GPIO writes. It exercises internal transfer completion on one board.
 Physical clock and data timing, the panel control sequence during a row,
 and visible refresh remain to be validated.
+
+## Logic-only routed board row, 2026-12-06
+
+The `717db98` image passed one armed 336-byte row using the board's I2S
+clock/data routes and SPH, CKV and LE controls. The app requested only
+the logic supply and kept OE inactive. No vertical scan was requested.
+Shutdown verification passed, with PCAL INPUT0=00, OUTPUT0=C0, DIR0=C7,
+OUTPUT1=FE and DIR1=FE. PWR_GOOD was low and the clock gate was off.
+
+The pass confirms software completion with the board pins routed. At the
+[pinned HAL revision](https://github.com/esp-rs/esp-hal/blob/7d89defe15b838fd0171f168c84c5d684748b65a/esp-hal/src/i2s/parallel.rs#L444),
+`send()` still resets TX and its FIFO, prepares and starts DMA, and
+waits for the FIFO before starting TX. On this path all of that follows
+SPH assertion. The FIFO wait has no software deadline inside the HAL.
+The watchdog is a recovery limit, not a row timing bound. The physical
+SPH-to-XCL interval, XCL waveform and end-of-row timing remain unmeasured.

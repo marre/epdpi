@@ -246,3 +246,15 @@ waits for the FIFO before starting TX. On this path all of that follows
 SPH assertion. The FIFO wait has no software deadline inside the HAL.
 The watchdog is a recovery limit, not a row timing bound. The physical
 SPH-to-XCL interval, XCL waveform and end-of-row timing remain unmeasured.
+
+## Prepared-start routed row, 2026-12-06
+
+The `0e55994` image reported the prepared-start banner and completed one
+armed row with the panel logic supply enabled, OE inactive and no bias
+request. The DMA and FIFO priming deadline did not trip. Shutdown
+verification passed. Final readbacks were INPUT0=00, OUTPUT0=C0, DIR0=C7,
+OUTPUT1=FE and DIR1=FE, with PWR_GOOD low and the clock gate off.
+
+This run exercises the reordered start on hardware. It leaves the
+physical clock waveform, data ordering and end-of-row timing unmeasured.
+No vertical scan or visible refresh was attempted.

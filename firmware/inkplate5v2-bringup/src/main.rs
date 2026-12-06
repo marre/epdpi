@@ -546,6 +546,7 @@ fn main() -> ! {
                 };
                 let final_snapshot = bus.inspect();
                 watchdog.disable();
+                epdpi_example::log_scan_timing(bus.full_refresh_timing());
                 match final_snapshot {
                     Ok(snapshot) => {
                         log_snapshot(snapshot);
@@ -610,6 +611,7 @@ fn main() -> ! {
             };
             let final_snapshot = bus.inspect();
             watchdog.disable();
+            epdpi_example::log_scan_timing(bus.full_refresh_timing());
             match final_snapshot {
                 Ok(snapshot) => {
                     log_snapshot(snapshot);

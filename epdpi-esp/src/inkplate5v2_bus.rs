@@ -323,6 +323,22 @@ pub struct PanelBiasCheck<I2cError, PinError, DmaError> {
     pub shutdown: Inkplate5v2Result<I2cError, PinError, DmaError>,
 }
 
+/// Timing of the most recent full-refresh scan, measured at frame boundaries.
+#[cfg(feature = "inkplate-full-refresh")]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FullRefreshTiming {
+    /// Number of successfully completed frames.
+    pub frames: usize,
+    /// Time from bias-ready to the last completed frame, excluding shutdown.
+    pub scan_us: u64,
+    /// Shortest completed frame, including its power check and settling gap.
+    pub min_frame_us: u64,
+    /// Longest completed frame, in microseconds.
+    pub max_frame_us: u64,
+    scan_start_us: u64,
+    frame_start_us: u64,
+}
+
 /// Shared state machine for the board. Does not silently initialize or
 /// energize the panel in its constructor.
 pub struct Inkplate5v2Bus<TX, I2C, DELAY, P> {
@@ -340,6 +356,8 @@ pub struct Inkplate5v2Bus<TX, I2C, DELAY, P> {
     full_refresh_enabled: bool,
     #[cfg(feature = "inkplate-full-refresh")]
     scan_deadline_us: Option<u64>,
+    #[cfg(feature = "inkplate-full-refresh")]
+    full_refresh_timing: FullRefreshTiming,
     #[cfg(feature = "inkplate-mono-dry")]
     mono_row_timing: MonoRowTiming,
     #[cfg(feature = "inkplate-mono-dry")]
@@ -369,6 +387,8 @@ impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
             full_refresh_enabled: false,
             #[cfg(feature = "inkplate-full-refresh")]
             scan_deadline_us: None,
+            #[cfg(feature = "inkplate-full-refresh")]
+            full_refresh_timing: FullRefreshTiming::default(),
             #[cfg(feature = "inkplate-mono-dry")]
             mono_row_timing: MonoRowTiming::default(),
             #[cfg(feature = "inkplate-mono-dry")]
@@ -385,6 +405,20 @@ impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
     pub fn with_full_refresh(mut self) -> Self {
         self.full_refresh_enabled = true;
         self
+    }
+
+    /// Return the most recent scan timing, available after panel shutdown.
+    #[cfg(feature = "inkplate-full-refresh")]
+    pub fn full_refresh_timing(&self) -> FullRefreshTiming {
+        self.full_refresh_timing
+    }
+
+    #[cfg(feature = "inkplate-mono-dry")]
+    fn profile_diagnostic_rows(&self) -> bool {
+        #[cfg(feature = "inkplate-full-refresh")]
+        { self.scan_deadline_us.is_none() }
+        #[cfg(not(feature = "inkplate-full-refresh"))]
+        { true }
     }
 
     /// Access the PMIC / expander for read-only inspection.
@@ -600,6 +634,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         if self.scan_deadline_us.is_some() {
             return Err(Inkplate5v2BusError::AlreadyPowered);
         }
+        self.full_refresh_timing = FullRefreshTiming::default();
         if let Err(error) = self.prepare_powered_refresh().await {
             if self.power.state() != PowerState::Uninitialized {
                 self.emergency_off().await;
@@ -608,7 +643,9 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         }
         // Give the general framebuffer path extra margin over the 2.85 s
         // fixed-image run. This bounds the operation, not the waveform.
-        self.scan_deadline_us = Some(self.power.now_us().saturating_add(6_000_000));
+        let start = self.power.now_us();
+        self.scan_deadline_us = Some(start.saturating_add(6_000_000));
+        self.full_refresh_timing.scan_start_us = start;
         Ok(())
     }
 
@@ -820,10 +857,12 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     ) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
         // Fill and size the DMA buffer while SPH is still high.
         #[cfg(feature = "inkplate-mono-dry")]
-        let stage_start = profile_now_us();
+        let profile = self.profile_diagnostic_rows();
+        #[cfg(feature = "inkplate-mono-dry")]
+        let stage_start = if profile { profile_now_us() } else { 0 };
         stage(&mut self.tx).map_err(Inkplate5v2BusError::Dma)?;
         #[cfg(feature = "inkplate-mono-dry")]
-        let priming_start = profile_now_us();
+        let priming_start = if profile { profile_now_us() } else { 0 };
         let mut signals = Signals { power: &mut self.power, pins: &mut self.pins };
         #[cfg(not(feature = "inkplate-prepared-start"))]
         {
@@ -837,18 +876,18 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             let result = self.tx.send_prepared_with_start(
                 || {
                     #[cfg(feature = "inkplate-mono-dry")]
-                    { before_tx = profile_now_us(); }
+                    if profile { before_tx = profile_now_us(); }
                     timing::row_start(&mut signals)
                 },
                 || {
                     #[cfg(feature = "inkplate-mono-dry")]
-                    { idle = profile_now_us(); }
+                    if profile { idle = profile_now_us(); }
                 },
             );
             match result {
                 Ok(()) => {
                     #[cfg(feature = "inkplate-mono-dry")]
-                    {
+                    if profile {
                         let reclaimed = profile_now_us();
                         self.mono_row_stamps = [stage_start, priming_start, before_tx, idle, reclaimed];
                     }
@@ -872,10 +911,12 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             return Err(Inkplate5v2BusError::Faulted);
         }
         #[cfg(feature = "inkplate-mono-dry")]
-        let latch_start = profile_now_us();
+        let profile = self.profile_diagnostic_rows();
+        #[cfg(feature = "inkplate-mono-dry")]
+        let latch_start = if profile { profile_now_us() } else { 0 };
         self.latch_row().await?;
         #[cfg(feature = "inkplate-mono-dry")]
-        {
+        if profile {
             self.mono_row_timing.record_row(
                 self.mono_row_stamps,
                 latch_start,
@@ -931,6 +972,10 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
 
     async fn start_frame(&mut self) -> Result<(), Self::Error> {
         self.require_ready().await?;
+        #[cfg(feature = "inkplate-full-refresh")]
+        if self.scan_deadline_us.is_some() {
+            self.full_refresh_timing.frame_start_us = self.power.now_us();
+        }
         // PowerState::On is only a cached fact from the initial ramp. Check
         // both PGOOD sources and the actual output latches before *each*
         // vertical scan; do not drive another frame after rails disappear.
@@ -962,6 +1007,20 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         self.require_ready().await?;
         let result = self.end_frame_inner().await;
         if result.is_err() { self.emergency_off().await; }
+        #[cfg(feature = "inkplate-full-refresh")]
+        if result.is_ok() && self.scan_deadline_us.is_some() {
+            let now = self.power.now_us();
+            let timing = &mut self.full_refresh_timing;
+            let frame_us = now.saturating_sub(timing.frame_start_us);
+            timing.min_frame_us = if timing.frames == 0 {
+                frame_us
+            } else {
+                timing.min_frame_us.min(frame_us)
+            };
+            timing.max_frame_us = timing.max_frame_us.max(frame_us);
+            timing.scan_us = now.saturating_sub(timing.scan_start_us);
+            timing.frames += 1;
+        }
         result
     }
 }
@@ -1560,6 +1619,12 @@ mod tests {
         let mut bus = display.release();
         assert_eq!(previous, fb.as_bytes());
         assert_eq!(bus.tx.transmissions, 2 * 58 * INKPLATE5V2_ROWS);
+        let timing = bus.full_refresh_timing();
+        assert_eq!(timing.frames, 58);
+        assert!(timing.max_frame_us >= timing.min_frame_us);
+        assert!(timing.scan_us >= timing.max_frame_us);
+        #[cfg(feature = "inkplate-mono-dry")]
+        assert_eq!(bus.mono_row_timing.rows, 0);
         assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
         let snapshot = bus.inspect().unwrap();
         assert!(!snapshot.pgood_pin_high());

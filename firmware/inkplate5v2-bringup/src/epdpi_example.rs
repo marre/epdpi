@@ -3,6 +3,7 @@
 use core::fmt::Debug;
 
 use epdpi::{Ed052tc4, EpdDisplayBuilder, EpdFrameBuffer, EpdPanel, EpdParallelBus, RefreshMode};
+use epdpi_esp::inkplate5v2_bus::FullRefreshTiming;
 #[cfg(feature = "comparison-refresh")]
 use epdpi::DriveCode;
 use esp_hal::{psram::Psram, time::Instant};
@@ -15,6 +16,13 @@ const CHRISTMAS: &[u8; SOURCE_STRIDE * SOURCE_HEIGHT] =
     include_bytes!("../../../epdpi-esp/assets/inkplate-christmas-gray.bin");
 const GRAYSCALE_TEST: &[u8; SOURCE_STRIDE * SOURCE_HEIGHT] =
     include_bytes!("../../../epdpi-esp/assets/inkplate-departures-gray.bin");
+
+pub(super) fn log_scan_timing(timing: FullRefreshTiming) {
+    println!(
+        "Panel scan: {} frames; min/max={} / {} us; scan={} us (excludes ramp and shutdown).",
+        timing.frames, timing.min_frame_us, timing.max_frame_us, timing.scan_us,
+    );
+}
 
 /// Artwork rendered through the public `EpdDisplay` API in the board example.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

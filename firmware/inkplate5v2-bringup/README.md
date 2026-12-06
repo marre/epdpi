@@ -233,6 +233,11 @@ and compare the remaining ghosting. The two commands use identical frame
 data, clock dividers, power sequencing and shutdown checks. The pin
 waveforms and the effect on cleaning still need hardware verification.
 
+After the library command returns, `Panel scan` reports the completed
+frames and the minimum, maximum and total scan durations, excluding bias
+ramp and shutdown. Timing is sampled at frame boundaries. The direct
+diagnostic and dry mode retain their detailed per-row profiling.
+
 `ARM RECOVERY CLEAR` runs one 70-pass cycle of Soldered's Inkplate 5V2
 `burnInClean()` sequence, followed by the normal discharge pass and
 power-off checks. For a comparison, show the same Christmas image before

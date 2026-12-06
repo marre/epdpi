@@ -50,6 +50,8 @@ const PCAL_POLARITY1: u8 = 0x05;
 const PCAL_INPUT_LATCH0: u8 = 0x44;
 const PCAL_INPUT_LATCH1: u8 = 0x45;
 const PCAL_PULL_ENABLE0: u8 = 0x46;
+#[cfg(feature = "inkplate-bias-diagnostic")]
+const PCAL_PULL_SELECT0: u8 = 0x48;
 const PCAL_OUTPUT0: u8 = 0x02;
 const PCAL_OUTPUT1: u8 = 0x03;
 const PCAL_CONFIG0: u8 = 0x06;
@@ -799,6 +801,26 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
         }
         self.state = PowerState::LogicReady;
         Ok(())
+    }
+
+    /// Bias the V1.1.0 board's open-drain PWR_GOOD net. The PCB has no
+    /// external pull-up. Verify the awake PMIC can still hold PWR_GOOD low
+    /// with the bias rails off before any PWRUP request.
+    #[cfg(feature = "inkplate-bias-diagnostic")]
+    pub(crate) async fn prepare_bias_power_good(&mut self) -> Result<(), PowerError<I2C::Error>> {
+        if self.state != PowerState::LogicReady {
+            return Err(PowerError::InvalidState(self.state));
+        }
+        let select = self.read(EXPANDER_ADDR, PCAL_PULL_SELECT0).await? | PWR_GOOD_PIN;
+        let enable = self.read(EXPANDER_ADDR, PCAL_PULL_ENABLE0).await? | PWR_GOOD_PIN;
+        self.write(EXPANDER_ADDR, PCAL_PULL_SELECT0, &[select]).await?;
+        self.write(EXPANDER_ADDR, PCAL_PULL_ENABLE0, &[enable]).await?;
+        if self.read(EXPANDER_ADDR, PCAL_PULL_SELECT0).await? != select
+            || self.read(EXPANDER_ADDR, PCAL_PULL_ENABLE0).await? != enable
+        {
+            return Err(PowerError::LowVoltageReadbackMismatch);
+        }
+        self.verify_logic_ready(true).await.map(|_| ())
     }
 
     /// Finish power-up only after the caller establishes powered idle levels.

@@ -437,6 +437,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                 Inkplate5v2BusError<I2C::Error, P::Error, TX::Error>> {
         self.prepare_sequence(false).await?;
         self.power.enable_logic_supply().await.map_err(Inkplate5v2BusError::Power)?;
+        self.power.prepare_bias_power_good().await.map_err(Inkplate5v2BusError::Power)?;
         self.pins.sph.set_high().map_err(Inkplate5v2BusError::Gpio)?;
         self.power.ramp_after_logic(false).await.map_err(Inkplate5v2BusError::Power)
     }
@@ -750,6 +751,8 @@ mod tests {
         writes: Vec<(u8, u8, u8)>,
         rails_ready: Rc<Cell<bool>>,
         physical_pgood: Rc<Cell<Option<bool>>>,
+        pgood_requires_pullup: bool,
+        pgood_disconnected: bool,
         standby_reads: Rc<Cell<usize>>,
         factory_vcom1: Rc<Cell<u8>>,
         trace: Option<Rc<RefCell<Vec<&'static str>>>>,
@@ -763,6 +766,8 @@ mod tests {
                 writes: Vec::new(),
                 rails_ready: Rc::new(Cell::new(false)),
                 physical_pgood: Rc::new(Cell::new(None)),
+                pgood_requires_pullup: false,
+                pgood_disconnected: false,
                 standby_reads: Rc::new(Cell::new(0)),
                 factory_vcom1: Rc::new(Cell::new(0xfc)),
                 trace: None,
@@ -836,7 +841,11 @@ mod tests {
                             let powered = self.pmic_enable == 0x20
                                 && self.regs0[2] & 0x10 != 0
                                 && self.rails_ready.get();
-                            let physical = self.physical_pgood.get().unwrap_or(powered);
+                            let pullup = self.regs0[0x46] & self.regs0[0x48] & 0x80 != 0;
+                            let physical = self.physical_pgood.get().unwrap_or(
+                                (powered || self.pgood_disconnected)
+                                    && (!self.pgood_requires_pullup || pullup),
+                            );
                             (self.regs0[0] & !0x80) | (self.regs0[2] & !self.regs0[6] & 0x3f)
                                 | if physical { 0x80 } else { 0 }
                         } else if addr == 0x20 && register == 0x01 {
@@ -1102,7 +1111,11 @@ mod tests {
     #[cfg(feature = "inkplate-bias-diagnostic")]
     #[test]
     fn bias_check_keeps_oe_and_i2s_off_and_releases_pins() {
-        let mut bus = bus();
+        let mut i2c = FakeI2c::fresh();
+        i2c.pgood_requires_pullup = true;
+        i2c.regs0[0x46] = 0x40;
+        i2c.regs0[0x48] = 0x40;
+        let mut bus = bus_with_i2c(i2c);
         let check = bus.check_panel_bias();
         let ready = check.ramp.unwrap();
         assert_eq!(ready.power_good, 0xfa);
@@ -1121,6 +1134,8 @@ mod tests {
 
         let (_, power, _) = bus.release();
         let (i2c, _) = power.release();
+        assert_eq!(i2c.regs0[0x46], 0xc0);
+        assert_eq!(i2c.regs0[0x48], 0xc0);
         let control_writes = i2c.writes.iter()
             .filter(|&&(address, register, _)| (address, register) == (0x20, 2));
         for &(_, _, value) in control_writes {
@@ -1152,6 +1167,26 @@ mod tests {
         let (i2c, _) = power.release();
         assert_eq!(i2c.regs0[2] & 0x3f, 0);
         assert_eq!(i2c.pmic_enable, 0);
+    }
+
+    #[cfg(feature = "inkplate-bias-diagnostic")]
+    #[test]
+    fn bias_check_rejects_an_open_power_good_line_before_pwrup() {
+        let mut i2c = FakeI2c::fresh();
+        i2c.pgood_requires_pullup = true;
+        i2c.pgood_disconnected = true;
+        let mut bus = bus_with_i2c(i2c);
+        let check = bus.check_panel_bias();
+        assert!(matches!(
+            check.ramp,
+            Err(Inkplate5v2BusError::Power(PowerError::PanelControlLost))
+        ));
+        assert!(check.shutdown.is_err());
+        let (_, power, _) = bus.release();
+        let (i2c, _) = power.release();
+        assert!(!i2c.writes.iter().any(|&(address, register, value)|
+            address == 0x20 && register == 2 && value & 0x30 != 0
+        ));
     }
 
     // Exercise the internal sequencing helper in isolation, with a fake DMA

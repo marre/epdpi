@@ -255,7 +255,10 @@ fn main() -> ! {
             esp_println::println!("No DMA transfers, waveform scans, or high-voltage requests.");
         }
         #[cfg(feature = "pmic-bias-check")]
-        esp_println::println!("Mode: ONE-SHOT PANEL BIAS CHECK; OE OFF; NO SCANNING");
+        {
+            esp_println::println!("Mode: ONE-SHOT PANEL BIAS CHECK; OE OFF; NO SCANNING");
+            esp_println::println!("PWR_GOOD pull-up check enabled for the armed run.");
+        }
 
         // First record the state as found. The power controller will refuse
         // to initialize if the existing OE/PWRUP/VCOM pins are actively HIGH.

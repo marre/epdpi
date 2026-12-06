@@ -102,8 +102,10 @@ a receive error or a timeout leaves the check unarmed. There is one attempt
 per boot and no automatic restart.
 
 After arming, the firmware holds CL and data low as GPIO with I2S disconnected.
-It brings up the logic supply first, applies the powered idle levels, and
-then requests the existing PMIC rail and VCOM sequence. OE stays low.
+It brings up the logic supply first, enables the internal pull-up on the
+open-drain PWR_GOOD input, and verifies that the awake PMIC still holds it
+low with the bias rails off. It then applies the powered idle levels and
+requests the existing PMIC rail and VCOM sequence. OE stays low.
 PG register, physical PWR_GOOD, ENABLE, control pins and fault bits must
 agree within the software ramp deadline (500 ms from the PWRUP request).
 Shutdown starts immediately after verification or error and uses the

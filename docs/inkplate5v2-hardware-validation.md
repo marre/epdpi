@@ -164,3 +164,22 @@ a successfully checked shutdown from an unknown shutdown. There were
 no final shutdown readbacks in the log. This run does not pass the
 powered hardware check. Fully remove board power before further USB
 diagnostics and leave the bias command unarmed while investigating.
+
+## Second armed panel bias attempt, 2026-12-06
+
+The `06c2bf6` image passed the unarmed boot test, then timed out during
+`CheckPhysicalPowerGood` on a separate armed boot. The PMIC first
+reported all six status bits high (`PG=0xFA`) 34507 us after the PWRUP
+request. The last PCAL P0.7 sample was low and VCOM activation was not
+reached. Ramp elapsed time was 510101 us, including the logic precheck.
+INT1=00 and INT2=00 were captured. Shutdown readbacks passed with
+PWR_GOOD low and the clock gate off.
+
+The [V1.1.0 PCB](https://github.com/SolderedElectronics/Soldered-Inkplate-5-Gen2-hardware-design/blob/7450a321c3beac884dd3053d08eb61ed80828e30/CAD/V1.1.0/Soldered%20Inkplate%205%20Gen2.kicad_pcb)
+connects PWR_GOOD only to U1 pin 24, U10 pin 8 (P0.7) and TP40.
+There is no discrete pull-up on that net. The TPS65186 output is
+open-drain. The follow-up bias image enables the documented PCAL6416A
+internal pull-up on P0.7 and verifies that the awake PMIC holds it
+low with the bias rails off. It still requires both PG and PWR_GOOD
+for readiness. This explains a plausible failure mechanism, pending a
+supervised run with the pull-up enabled.

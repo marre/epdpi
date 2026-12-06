@@ -226,6 +226,13 @@ the board and run this command to check whether the previous image is
 still visible on the white screen. If the screen clears, reset again and
 run `ARM LIBRARY GRAYSCALE` to check the test image from a white baseline.
 
+`ARM RECOVERY CLEAR` runs one 70-pass cycle of Soldered's Inkplate 5V2
+`burnInClean()` sequence, followed by the normal discharge pass and
+power-off checks. For a comparison, show the same Christmas image before
+each clear and inspect the resulting white screen. Both clears use the
+same bus, clock and shutdown path. The recovery command does one cycle
+per boot and is only part of this diagnostic firmware.
+
 Each boot accepts exactly one command, starts its watchdog only after that
 command, and verifies the normal shutdown state before halting. This makes
 the visual comparison repeatable without combining two high-voltage refreshes

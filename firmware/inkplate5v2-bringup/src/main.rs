@@ -66,6 +66,7 @@ enum ComparisonChoice {
 enum LibraryUpdate {
     Image(ExampleImage),
     Clear,
+    RecoveryClear,
 }
 
 #[cfg(feature = "comparison-refresh")]
@@ -75,6 +76,7 @@ impl LibraryUpdate {
             Self::Image(ExampleImage::Christmas) => "Christmas refresh",
             Self::Image(ExampleImage::GrayscaleTest) => "GrayscaleTest refresh",
             Self::Clear => "white clear",
+            Self::RecoveryClear => "recovery clear",
         }
     }
 }
@@ -407,6 +409,10 @@ fn main() -> ! {
                     ComparisonChoice::Library(LibraryUpdate::Image(ExampleImage::GrayscaleTest)),
                 ),
                 ("ARM LIBRARY CLEAR", ComparisonChoice::Library(LibraryUpdate::Clear)),
+                (
+                    "ARM RECOVERY CLEAR",
+                    ComparisonChoice::Library(LibraryUpdate::RecoveryClear),
+                ),
             ];
             let Some(choice) = wait_for_arm(&mut arming_uart, &commands) else {
                 esp_println::println!("Arming cancelled. Halted.");
@@ -504,7 +510,7 @@ fn main() -> ! {
                         epdpi_example::image_buffers(&mut comparison_psram, image)
                             .map(|(frame, previous)| (Some(frame), previous))
                     }
-                    LibraryUpdate::Clear => {
+                    LibraryUpdate::Clear | LibraryUpdate::RecoveryClear => {
                         epdpi_example::clear_buffer(&mut comparison_psram)
                             .map(|previous| (None, previous))
                     }
@@ -516,11 +522,16 @@ fn main() -> ! {
                 };
                 let label = update.label();
                 esp_println::println!("Starting armed EpdDisplay {label}.");
-                let Some((mut bus, passed)) = epdpi_example::update_panel(
-                    bus.with_full_refresh(),
-                    frame.as_ref(),
-                    previous,
-                ) else {
+                let bus = bus.with_full_refresh();
+                let result = match update {
+                    LibraryUpdate::RecoveryClear => {
+                        epdpi_example::update_panel::<epdpi_example::RecoveryClear, _>(
+                            bus, None, previous,
+                        )
+                    }
+                    _ => epdpi_example::update_panel(bus, frame.as_ref(), previous),
+                };
+                let Some((mut bus, passed)) = result else {
                     watchdog.disable();
                     halt();
                 };

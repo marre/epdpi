@@ -3,6 +3,8 @@
 use core::fmt::Debug;
 
 use epdpi::{Ed052tc4, EpdDisplayBuilder, EpdFrameBuffer, EpdPanel, EpdParallelBus, RefreshMode};
+#[cfg(feature = "comparison-refresh")]
+use epdpi::DriveCode;
 use esp_hal::{psram::Psram, time::Instant};
 use esp_println::println;
 
@@ -57,6 +59,31 @@ pub(super) fn clear_buffer(psram: &mut Psram) -> Option<&mut [u8]> {
     white_psram(psram, Ed052tc4::FB_BYTES).map(|(bytes, _)| bytes)
 }
 
+// Diagnostic-only profile. Run one cycle of Soldered's Inkplate 5V2
+// burnInClean(), then the normal discharge pass and verified power-off.
+#[cfg(feature = "comparison-refresh")]
+pub(super) struct RecoveryClear;
+
+#[cfg(feature = "comparison-refresh")]
+impl EpdPanel for RecoveryClear {
+    const WIDTH: u32 = Ed052tc4::WIDTH;
+    const HEIGHT: u32 = Ed052tc4::HEIGHT;
+    const COLOR_MODE: epdpi::ColorMode = Ed052tc4::COLOR_MODE;
+    const LINE_PADDING: usize = Ed052tc4::LINE_PADDING;
+    const WAVEFORM_LUT: &'static [u8] = Ed052tc4::WAVEFORM_LUT;
+    const POST_REFRESH_CODE: DriveCode = Ed052tc4::POST_REFRESH_CODE;
+    const CLEAR_SEQUENCE: &'static [(DriveCode, usize)] = &[
+        (DriveCode::Darken, 21),
+        (DriveCode::Hold, 1),
+        (DriveCode::Lighten, 12),
+        (DriveCode::Hold, 1),
+        (DriveCode::Darken, 21),
+        (DriveCode::Hold, 1),
+        (DriveCode::Lighten, 12),
+        (DriveCode::Hold, 1),
+    ];
+}
+
 pub(super) fn image_buffers(
     psram: &mut Psram,
     image: ExampleImage,
@@ -82,16 +109,16 @@ pub(super) fn image_buffers(
     Some((fb, previous))
 }
 
-pub(super) fn update_panel<B: EpdParallelBus>(
+pub(super) fn update_panel<P: EpdPanel, B: EpdParallelBus>(
     bus: B,
-    frame: Option<&EpdFrameBuffer<'_, Ed052tc4>>,
+    frame: Option<&EpdFrameBuffer<'_, P>>,
     previous: &mut [u8],
 ) -> Option<(B, bool)>
 where
     B::Error: Debug,
 {
     let mut scanline = [0; Ed052tc4::SCANLINE_BYTES];
-    let mut display = match EpdDisplayBuilder::<Ed052tc4>::new().build(bus, previous, &mut scanline) {
+    let mut display = match EpdDisplayBuilder::<P>::new().build(bus, previous, &mut scanline) {
         Ok(display) => display,
         Err(error) => {
             println!("EpdDisplay setup failed: {error:?}");

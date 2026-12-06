@@ -140,6 +140,8 @@ pub struct Inkplate5v2Tx {
     clock_signal: esp_hal::gpio::OutputSignal,
     #[cfg(feature = "inkplate-clock-probe")]
     probe_inputs: bool,
+    #[cfg(feature = "inkplate-clock-probe")]
+    reference_row: bool,
     armed: bool,
 }
 
@@ -167,6 +169,8 @@ impl Inkplate5v2Tx {
             clock_signal: esp_hal::gpio::OutputSignal::I2S1O_WS,
             #[cfg(feature = "inkplate-clock-probe")]
             probe_inputs: false,
+            #[cfg(feature = "inkplate-clock-probe")]
+            reference_row: false,
             armed: false,
         }
     }
@@ -188,6 +192,14 @@ impl Inkplate5v2Tx {
         self.probe_inputs = true;
         self
     }
+
+    /// Use the Soldered-style I2S FIFO and row sequence for the logic probe.
+    /// Requires the bus to release SPH at DMA EOF.
+    #[cfg(feature = "inkplate-clock-probe")]
+    pub fn with_reference_row(mut self) -> Self {
+        self.reference_row = true;
+        self.with_vendor_bck()
+    }
 }
 
 #[cfg(feature = "esp32")]
@@ -200,6 +212,10 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
 
     fn arm_pins(&mut self) -> Result<(), Self::Error> {
         use esp_hal::gpio::{Flex, OutputConfig, OutputSignal};
+        #[cfg(feature = "inkplate-clock-probe")]
+        if self.reference_row {
+            crate::i2s_parallel::reference_row::configure();
+        }
         // Match esp-hal I2S1's 8-bit data_out_signal() and keep all nine
         // routes under the board bus's arm and shutdown ownership.
         let signals = [
@@ -248,6 +264,10 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
         use esp_hal::gpio::{Flex, OutputConfig};
         self.armed = false;
         self.tx.discard_prepared();
+        #[cfg(feature = "inkplate-clock-probe")]
+        if self.reference_row {
+            crate::i2s_parallel::reference_row::stop();
+        }
         // Flex::new() disables output and resets GPIO matrix and IO MUX,
         // including the peripheral-controlled output selection. Merely
         // setting a GPIO latch or dropping I2sParallel is insufficient.
@@ -304,6 +324,10 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
     ) -> Result<(), BoardRowStartError<Self::Error, E>> {
         if !self.armed {
             return Err(BoardRowStartError::Dma(Self::Error::Unprepared));
+        }
+        #[cfg(feature = "inkplate-clock-probe")]
+        if self.reference_row {
+            return self.tx.send_reference_row(before_start, on_dma_eof);
         }
         self.tx.send_prepared_with_start(before_start, on_dma_eof, on_idle)
     }
@@ -636,10 +660,29 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         &mut self,
         data: &[u8; INKPLATE5V2_ROW_BYTES],
     ) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
+        self.check_board_row_with_latch(data, || {}).await
+    }
+
+    /// Run the logic-only probe and call `after_latch` before shutdown.
+    #[cfg(feature = "inkplate-clock-probe")]
+    pub fn check_board_row_captured(
+        &mut self,
+        data: &[u8; INKPLATE5V2_ROW_BYTES],
+        after_latch: impl FnOnce(),
+    ) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
+        self.check_board_row_with_latch(data, after_latch)
+    }
+
+    #[cfg(feature = "inkplate-row-diagnostic")]
+    async fn check_board_row_with_latch(
+        &mut self,
+        data: &[u8; INKPLATE5V2_ROW_BYTES],
+        after_latch: impl FnOnce(),
+    ) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
         if self.faulted {
             return Err(Inkplate5v2BusError::Faulted);
         }
-        let row = self.check_board_row_inner(data).await;
+        let row = self.check_board_row_inner(data, after_latch).await;
         let shutdown = self.shutdown_panel().await;
         self.faulted = true;
         shutdown.and(row)
@@ -649,10 +692,12 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     async fn check_board_row_inner(
         &mut self,
         data: &[u8; INKPLATE5V2_ROW_BYTES],
+        after_latch: impl FnOnce(),
     ) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
         self.prepare_logic_row_diagnostic().await?;
         self.transmit_row(|tx| tx.prepare_vendor_row(data)).await?;
         self.latch_row().await?;
+        after_latch();
         self.power.verify_logic_ready(true).await.map_err(Inkplate5v2BusError::Power)?;
         Ok(())
     }

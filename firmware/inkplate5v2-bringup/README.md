@@ -116,12 +116,20 @@ with panel bias off. Send one of the following commands per boot:
 | `ARM PROBE WS` | I2S1 WS | After TX idle |
 | `ARM PROBE BCK` | I2S1 BCK | After TX idle |
 | `ARM PROBE EOF` | I2S1 BCK | At DMA EOF |
+| `ARM PROBE REFERENCE` | I2S1 BCK, Soldered FIFO settings | At DMA EOF, with TX still running |
 
 The ESP32 pulse counter logs rising edges on CL, how many of those edges
 arrived with SPH low or data bits D0 and D1 high, and rising edges on LE.
-For one rising clock edge per byte the intended counts are 336 on CL,
-320 with D1 high, zero with D0 high, and one on LE. These are digital
-measurements at the ESP32 pads, before the board's clock gate and panel.
+All counters stop together after the row latch. These are digital measurements
+at the ESP32 pads, before the board's clock gate and panel.
+
+The reference mode uses the TX settings and DMA start/EOF ordering from
+[Soldered InkplateLibrary 11.2.2](https://github.com/SolderedElectronics/Inkplate-Arduino-library/blob/5d2e310c7b479e1df8862d64738da229cd520ce2/src/system/UtilI2S/UtilI2S.cpp).
+The Rust probe retains its zero-filled padding and latch delays, so the total
+and data-dependent counts may differ from the vendor capture. On the board,
+the working vendor white refresh measured 315 CL edges with SPH low and
+49 uniform frames at 17.42–17.49 ms each. The prior Rust probe measured 337
+CL edges with SPH low for WS, BCK, and BCK with the HAL EOF hook.
 
 ### Full monochrome dry run
 

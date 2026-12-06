@@ -450,6 +450,7 @@ fn main() -> ! {
                 ("ARM PROBE WS", ProbeMode::Ws),
                 ("ARM PROBE BCK", ProbeMode::Bck),
                 ("ARM PROBE EOF", ProbeMode::BckEof),
+                ("ARM PROBE REFERENCE", ProbeMode::Reference),
             ];
             let Some(mode) = wait_for_arm(&mut arming_uart, &commands) else {
                 esp_println::println!("Arming cancelled. Halted.");
@@ -554,6 +555,7 @@ fn main() -> ! {
         #[cfg(feature = "clock-probe")]
         let tx = match probe_mode {
             clock_probe::ProbeMode::Ws => tx.with_clock_probe_inputs(),
+            clock_probe::ProbeMode::Reference => tx.with_clock_probe_inputs().with_reference_row(),
             _ => tx.with_clock_probe_inputs().with_vendor_bck(),
         };
         #[cfg(feature = "comparison-refresh")]
@@ -564,7 +566,7 @@ fn main() -> ! {
         };
         let bus = Inkplate5v2Bus::new(tx, power, pins);
         #[cfg(feature = "clock-probe")]
-        let bus = if matches!(probe_mode, clock_probe::ProbeMode::BckEof) {
+        let bus = if matches!(probe_mode, clock_probe::ProbeMode::BckEof | clock_probe::ProbeMode::Reference) {
             bus.with_eof_source_start()
         } else {
             bus
@@ -780,6 +782,9 @@ fn main() -> ! {
             }
             #[cfg(not(feature = "clock-probe"))]
             row[..INKPLATE5V2_ROW_BYTES - 16].fill(0x5a);
+            #[cfg(feature = "clock-probe")]
+            let result = bus.check_board_row_captured(&row, || capture.stop());
+            #[cfg(not(feature = "clock-probe"))]
             let result = bus.check_board_row(&row);
             let final_snapshot = bus.inspect();
             watchdog.disable();

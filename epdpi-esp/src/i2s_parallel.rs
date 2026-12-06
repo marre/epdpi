@@ -127,3 +127,6 @@ pub fn pack_inkplate5v2_scanline(
 mod hardware;
 #[cfg(feature = "esp32")]
 pub use hardware::{Esp32I2sTx, I2sTxError};
+
+#[cfg(all(feature = "esp32", feature = "inkplate-clock-probe"))]
+pub(crate) mod reference_row;

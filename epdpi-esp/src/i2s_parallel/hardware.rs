@@ -212,6 +212,25 @@ impl Esp32I2sTx {
         )
     }
 
+    #[cfg(feature = "inkplate-clock-probe")]
+    pub(crate) fn send_reference_row<E>(
+        &mut self,
+        before_start: impl FnOnce() -> Result<(), E>,
+        on_dma_eof: Option<impl FnOnce() -> Result<(), E>>,
+    ) -> Result<(), crate::inkplate5v2_bus::BoardRowStartError<I2sTxError, E>> {
+        use crate::inkplate5v2_bus::BoardRowStartError;
+        if !core::mem::take(&mut self.prepared) {
+            return Err(BoardRowStartError::Dma(I2sTxError::Unprepared));
+        }
+        let Some(on_eof) = on_dma_eof else {
+            return Err(BoardRowStartError::Dma(I2sTxError::Unprepared));
+        };
+        let Some(buffer) = self.buffer.as_mut() else {
+            return Err(BoardRowStartError::Dma(I2sTxError::Lost));
+        };
+        super::reference_row::send(buffer, before_start, on_eof)
+    }
+
     fn send_prepared_using<StartError, Error>(
         &mut self,
         send: impl FnOnce(Parallel, DmaTxBuf) -> SendResult<StartError>,

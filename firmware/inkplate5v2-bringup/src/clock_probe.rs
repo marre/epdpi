@@ -11,6 +11,7 @@ pub(super) enum ProbeMode {
     Ws,
     Bck,
     BckEof,
+    Reference,
 }
 
 pub(super) struct Capture([Unit<'static>; 5]);
@@ -47,10 +48,19 @@ impl Capture {
         }
     }
 
+    pub(super) fn stop(&self) {
+        // Freeze all five channels at once. In Reference the clock can
+        // continue after DMA EOF, so serial pauses skew the readings.
+        esp_hal::peripherals::PCNT::regs().ctrl().modify(|_, w| {
+            for index in 0..5 {
+                w.cnt_pause_u(index).set_bit();
+            }
+            w
+        });
+    }
+
     pub(super) fn report(&self, mode: ProbeMode) {
-        for unit in &self.0 {
-            unit.pause();
-        }
+        self.stop();
         let [cl, sph_low, d0_high, d1_high, le] = self.0.each_ref().map(|unit| unit.counter.get());
         println!("Pad counts ({mode:?}): CL={cl}; CL while SPH low={sph_low}; CL with D0 high={d0_high}; CL with D1 high={d1_high}; LE={le}");
         println!("Sent 320 bytes of 0xAA and 16 bytes of 0x00. Counts are at the ESP32 pads.");

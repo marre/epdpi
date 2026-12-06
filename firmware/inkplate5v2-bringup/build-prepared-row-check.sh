@@ -2,6 +2,11 @@
 set -euo pipefail
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+case "${1:-row}" in
+    row) feature=prepared-row-check; image=inkplate5v2-prepared-row-check.elf ;;
+    mono-dry) feature=mono-dry-check; image=inkplate5v2-mono-dry-check.elf ;;
+    *) printf 'Usage: %s [row|mono-dry]\n' "$0" >&2; exit 2 ;;
+esac
 revision=7d89defe15b838fd0171f168c84c5d684748b65a
 upstream=https://github.com/esp-rs/esp-hal.git
 checkout=$(mktemp -d /tmp/inkplate-esp-hal.XXXXXXXX)
@@ -20,7 +25,7 @@ for crate in esp-hal esp-backtrace esp-bootloader-esp-idf esp-println; do
     configs+=(--config "patch.\"$upstream\".$crate.path=\"$checkout/$crate\"")
 done
 
-cargo +esp "${configs[@]}" build --release --features prepared-row-check \
+cargo +esp "${configs[@]}" build --release --features "$feature" \
     --bin inkplate5v2-bringup --target xtensa-esp32-none-elf -Zbuild-std=core,alloc
 cp target/xtensa-esp32-none-elf/release/inkplate5v2-bringup \
-    target/inkplate5v2-prepared-row-check.elf
+    "target/$image"

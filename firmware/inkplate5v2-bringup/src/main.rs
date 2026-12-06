@@ -165,10 +165,17 @@ fn main() -> ! {
     #[cfg(feature = "pmic-bias-check")]
     esp_println::println!("Display scanning DISABLED; experimental panel bias diagnostic.");
     #[cfg(feature = "board-row-check")]
-    esp_println::println!(
-        "Mode: ONE-SHOT BOARD ROW CHECK; LOGIC SUPPLY ONLY; OE OFF. Reset: {:?}",
-        esp_hal::system::reset_reason(),
-    );
+    {
+        let mode = if cfg!(feature = "mono-dry-check") {
+            "MONOCHROME DRY RUN, 53 PASSES"
+        } else {
+            "ONE-SHOT BOARD ROW CHECK"
+        };
+        esp_println::println!(
+            "Mode: {mode}; LOGIC SUPPLY ONLY; OE OFF. Reset: {:?}",
+            esp_hal::system::reset_reason(),
+        );
+    }
     #[cfg(feature = "prepared-row-check")]
     esp_println::println!("Prepared I2S start: DMA and FIFO before SPH/CKV; 1 ms priming deadline.");
     esp_println::println!("Before flashing, verify the original full-flash backup and ROM recovery.");
@@ -304,13 +311,18 @@ fn main() -> ! {
         #[cfg(feature = "board-row-check")]
         let mut watchdog = {
             use esp_hal::timer::timg::{MwdtStage, TimerGroup};
-            if !wait_for_arm(&mut arming_uart, "ARM BOARD ROW") {
-                esp_println::println!("Arming cancelled. No row requested. Halted.");
+            let (command, timeout) = if cfg!(feature = "mono-dry-check") {
+                ("ARM MONO DRY RUN", Duration::from_secs(30))
+            } else {
+                ("ARM BOARD ROW", Duration::from_secs(2))
+            };
+            if !wait_for_arm(&mut arming_uart, command) {
+                esp_println::println!("Arming cancelled. Halted.");
                 halt();
             }
-            esp_println::println!("Starting board row check.");
+            esp_println::println!("Starting logic-only scan diagnostic.");
             let mut watchdog = TimerGroup::new(peripherals.TIMG0).wdt;
-            watchdog.set_timeout(MwdtStage::Stage0, Duration::from_secs(2));
+            watchdog.set_timeout(MwdtStage::Stage0, timeout);
             watchdog.enable();
             watchdog.feed();
             watchdog
@@ -343,7 +355,32 @@ fn main() -> ! {
         let tx = Inkplate5v2Tx::new(peripherals.I2S1, peripherals.DMA_I2S1, tx_buffer, pixel_pins);
         let mut bus = Inkplate5v2Bus::new(tx, power, pins);
 
-        #[cfg(feature = "board-row-check")]
+        #[cfg(feature = "mono-dry-check")]
+        {
+            let result = bus.check_mono_dry();
+            let final_snapshot = bus.inspect();
+            watchdog.disable();
+            match final_snapshot.as_ref() {
+                Ok(snapshot) => log_snapshot(*snapshot),
+                Err(error) => esp_println::println!("Final PCAL readback failed: {error:?}"),
+            }
+            match (result, final_snapshot) {
+                (Ok(timing), Ok(snapshot)) if !snapshot.pgood_pin_high() && !snapshot.clock_enabled() => {
+                    esp_println::println!(
+                        "PASS: {} monochrome dry passes; min/max={} / {} us; scan={} us; bias never requested; shutdown verified.",
+                        timing.passes, timing.min_pass_us, timing.max_pass_us, timing.scan_us,
+                    );
+                }
+                (Err(error), _) => {
+                    esp_println::println!("FAIL: monochrome dry run: {error:?}");
+                    esp_println::println!("PMIC fault evidence: {:?}", bus.power().pmic_fault_snapshot());
+                }
+                _ => esp_println::println!("FAIL: final shutdown readback."),
+            }
+            halt();
+        }
+
+        #[cfg(all(feature = "board-row-check", not(feature = "mono-dry-check")))]
         {
             use epdpi_esp::inkplate5v2_bus::INKPLATE5V2_ROW_BYTES;
             let mut row = [0; INKPLATE5V2_ROW_BYTES];

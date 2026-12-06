@@ -8,6 +8,7 @@ on:
       - 'firmware/inkplate5v2-bringup/**'
       - 'epdpi-esp/Cargo.toml'
       - 'epdpi-esp/src/inkplate5v2_*.rs'
+      - 'epdpi-esp/src/inkplate5v2_bus/**'
       - 'epdpi-esp/src/i2s_parallel/**'
       - 'epdpi-esp/src/i2s_parallel.rs'
       - '.github/workflows/inkplate5v2-bringup.yml'
@@ -16,6 +17,7 @@ on:
       - 'firmware/inkplate5v2-bringup/**'
       - 'epdpi-esp/Cargo.toml'
       - 'epdpi-esp/src/inkplate5v2_*.rs'
+      - 'epdpi-esp/src/inkplate5v2_bus/**'
       - 'epdpi-esp/src/i2s_parallel/**'
       - 'epdpi-esp/src/i2s_parallel.rs'
       - '.github/workflows/inkplate5v2-bringup.yml'
@@ -75,6 +77,11 @@ jobs:
       - name: Build opt-in prepared-start row diagnostic
         working-directory: firmware/inkplate5v2-bringup
         run: bash build-prepared-row-check.sh
+      - name: Test full monochrome dry waveform and shutdown
+        run: cargo +stable test -p epdpi-esp --features inkplate-mono-dry
+      - name: Build opt-in monochrome dry diagnostic
+        working-directory: firmware/inkplate5v2-bringup
+        run: bash build-prepared-row-check.sh mono-dry
       - name: Check ordinary read-only image still builds
         working-directory: firmware/inkplate5v2-diagnostic
         run: cargo build --release --target xtensa-esp32-none-elf -Zbuild-std=core,alloc

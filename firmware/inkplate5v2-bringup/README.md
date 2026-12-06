@@ -104,6 +104,21 @@ Check for the `Prepared I2S start` banner before entering `ARM BOARD ROW`.
 A pass confirms completion and shutdown; serial output cannot establish
 the physical SPH-to-clock timing.
 
+### Full monochrome dry run
+
+Build with `bash build-prepared-row-check.sh mono-dry` and copy
+`target/inkplate5v2-mono-dry-check.elf` to the flashing machine. Send
+`ARM MONO DRY RUN` within 60 seconds of the prompt. The firmware runs all
+53 passes from Soldered's `display1b()` using a four-quadrant checkerboard
+and the prepared-start I2S transport. It exercises SPV, CKV, SPH and LE
+with logic power only. PWRUP, VCOM and OE remain low throughout.
+
+On success the diagnostic logs the minimum and maximum complete pass
+times, total scan time and verified shutdown. A 30-second watchdog covers
+the run and recovery starts with boot preflight. There is no visible
+refresh. These are elapsed times measured by the CPU; physical clock
+waveform and data order still require observation at the panel pins.
+
 ## Repeated low-voltage test
 
 Only after the read-only and single-cycle tests succeed, build and flash

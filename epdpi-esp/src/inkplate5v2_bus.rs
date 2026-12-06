@@ -46,6 +46,11 @@ pub const INKPLATE5V2_ROW_BYTES: usize = 336;
 /// Physical ED052TC4 gate rows, exactly one row advance per scanline.
 pub const INKPLATE5V2_ROWS: usize = 720;
 
+#[cfg(feature = "inkplate-mono-dry")]
+mod mono_diagnostic;
+#[cfg(feature = "inkplate-mono-dry")]
+pub use mono_diagnostic::MonoDryTiming;
+
 /// Failure while preparing a row or switching its control pins.
 #[cfg(feature = "inkplate-prepared-start")]
 #[derive(Debug)]
@@ -493,14 +498,21 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         &mut self,
         data: &[u8; INKPLATE5V2_ROW_BYTES],
     ) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
-        self.prepare_sequence(false).await?;
-        self.power.enable_logic_supply().await.map_err(Inkplate5v2BusError::Power)?;
-        self.tx.arm_pins().map_err(Inkplate5v2BusError::Dma)?;
-        self.pins.sph.set_high().map_err(Inkplate5v2BusError::Gpio)?;
+        self.prepare_logic_row_diagnostic().await?;
         self.transmit_row(data).await?;
         self.latch_row().await?;
         self.power.verify_logic_ready(true).await.map_err(Inkplate5v2BusError::Power)?;
         Ok(())
+    }
+
+    #[cfg(feature = "inkplate-row-diagnostic")]
+    async fn prepare_logic_row_diagnostic(
+        &mut self,
+    ) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
+        self.prepare_sequence(false).await?;
+        self.power.enable_logic_supply().await.map_err(Inkplate5v2BusError::Power)?;
+        self.tx.arm_pins().map_err(Inkplate5v2BusError::Dma)?;
+        self.pins.sph.set_high().map_err(Inkplate5v2BusError::Gpio)
     }
 
     /// Shut down prepared panel GPIOs and request PMIC off. This is also
@@ -1337,6 +1349,25 @@ mod tests {
         assert!(tx.released && pins.ckv.released && pins.sph.released && pins.le.released);
         let (i2c, _) = power.release();
         assert_eq!(i2c.pmic_enable, 0);
+    }
+
+    #[cfg(feature = "inkplate-mono-dry")]
+    #[test]
+    fn mono_dry_runs_every_pass_and_leaves_bias_off() {
+        let mut bus = bus();
+        let result = bus.check_mono_dry().unwrap();
+        assert_eq!(result.passes, 53);
+        let (tx, power, _) = bus.release();
+        assert_eq!(tx.transmissions, 53 * INKPLATE5V2_ROWS);
+        let (i2c, _) = power.release();
+        for &(address, register, value) in &i2c.writes {
+            if (address, register) == (0x20, 2) {
+                assert_eq!(value & 0x33, 0, "OE, GMOD, PWRUP and VCOM stay low");
+            }
+            if (address, register) == (0x48, 1) {
+                assert!(matches!(value, 0 | 0x20));
+            }
+        }
     }
 
     // Exercise the internal sequencing helper in isolation, with a fake DMA

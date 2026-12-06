@@ -67,6 +67,7 @@ enum LibraryUpdate {
     Image(ExampleImage),
     Clear,
     BckClear,
+    EofClear,
     RecoveryClear,
 }
 
@@ -78,6 +79,7 @@ impl LibraryUpdate {
             Self::Image(ExampleImage::GrayscaleTest) => "GrayscaleTest refresh",
             Self::Clear => "white clear",
             Self::BckClear => "white clear (I2S1 BCK)",
+            Self::EofClear => "white clear (I2S1 BCK, SPH released at DMA EOF)",
             Self::RecoveryClear => "recovery clear",
         }
     }
@@ -412,6 +414,7 @@ fn main() -> ! {
                 ),
                 ("ARM LIBRARY CLEAR", ComparisonChoice::Library(LibraryUpdate::Clear)),
                 ("ARM BCK CLEAR", ComparisonChoice::Library(LibraryUpdate::BckClear)),
+                ("ARM EOF CLEAR", ComparisonChoice::Library(LibraryUpdate::EofClear)),
                 (
                     "ARM RECOVERY CLEAR",
                     ComparisonChoice::Library(LibraryUpdate::RecoveryClear),
@@ -502,12 +505,18 @@ fn main() -> ! {
         };
         let tx = Inkplate5v2Tx::new(peripherals.I2S1, peripherals.DMA_I2S1, tx_buffer, pixel_pins);
         #[cfg(feature = "comparison-refresh")]
-        let tx = if matches!(choice, ComparisonChoice::Library(LibraryUpdate::BckClear)) {
+        let tx = if matches!(choice, ComparisonChoice::Library(LibraryUpdate::BckClear | LibraryUpdate::EofClear)) {
             tx.with_vendor_bck()
         } else {
             tx
         };
         let bus = Inkplate5v2Bus::new(tx, power, pins);
+        #[cfg(feature = "comparison-refresh")]
+        let bus = if matches!(choice, ComparisonChoice::Library(LibraryUpdate::EofClear)) {
+            bus.with_eof_source_start()
+        } else {
+            bus
+        };
         #[cfg(not(feature = "library-refresh"))]
         let mut bus = bus;
 
@@ -519,7 +528,8 @@ fn main() -> ! {
                         epdpi_example::image_buffers(&mut comparison_psram, image)
                             .map(|(frame, previous)| (Some(frame), previous))
                     }
-                    LibraryUpdate::Clear | LibraryUpdate::BckClear | LibraryUpdate::RecoveryClear => {
+                    LibraryUpdate::Clear | LibraryUpdate::BckClear
+                    | LibraryUpdate::EofClear | LibraryUpdate::RecoveryClear => {
                         epdpi_example::clear_buffer(&mut comparison_psram)
                             .map(|previous| (None, previous))
                     }

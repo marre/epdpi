@@ -185,13 +185,17 @@ impl Esp32I2sTx {
     }
 
     async fn send_prepared(&mut self) -> Result<(), I2sTxError> {
-        self.send_prepared_using(Parallel::send, I2sTxError::Dma, core::convert::identity, || {})
+        self.send_prepared_using(
+            Parallel::send, I2sTxError::Dma, core::convert::identity,
+            None::<fn() -> Result<(), I2sTxError>>, || {},
+        )
     }
 
     #[cfg(feature = "inkplate-prepared-start")]
     pub(crate) fn send_prepared_with_start<E>(
         &mut self,
         before_start: impl FnOnce() -> Result<(), E>,
+        on_dma_eof: Option<impl FnOnce() -> Result<(), E>>,
         on_idle: impl FnOnce(),
     ) -> Result<(), crate::inkplate5v2_bus::BoardRowStartError<I2sTxError, E>> {
         use crate::inkplate5v2_bus::BoardRowStartError;
@@ -203,6 +207,7 @@ impl Esp32I2sTx {
                 I2sParallelStartError::BeforeStart(error) => BoardRowStartError::Control(error),
             },
             BoardRowStartError::Dma,
+            on_dma_eof.map(|f| move || f().map_err(BoardRowStartError::Control)),
             on_idle,
         )
     }
@@ -212,6 +217,7 @@ impl Esp32I2sTx {
         send: impl FnOnce(Parallel, DmaTxBuf) -> SendResult<StartError>,
         map_start: impl FnOnce(StartError) -> Error,
         map_error: impl FnOnce(I2sTxError) -> Error,
+        #[allow(unused_mut)] mut on_dma_eof: Option<impl FnOnce() -> Result<(), Error>>,
         on_idle: impl FnOnce(),
     ) -> Result<(), Error> {
         if !self.prepared {
@@ -237,7 +243,18 @@ impl Esp32I2sTx {
                 // unbounded waits; that limitation is documented and must
                 // be addressed before enabling HV on a real panel.
                 let start = Instant::now();
-                while !transfer.is_done() {
+                loop {
+                    #[cfg(feature = "inkplate-prepared-start")]
+                    if on_dma_eof.is_some() && transfer.is_dma_done()
+                        && let Some(callback) = on_dma_eof.take()
+                        && let Err(error) = callback()
+                    {
+                        drop(transfer);
+                        return Err(error);
+                    }
+                    if on_dma_eof.is_none() && transfer.is_done() {
+                        break;
+                    }
                     if start.elapsed() >= Duration::from_millis(25) {
                         drop(transfer);
                         return Err(map_error(I2sTxError::TimedOut));

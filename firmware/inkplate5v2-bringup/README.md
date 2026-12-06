@@ -233,6 +233,10 @@ and compare the remaining ghosting. The two commands use identical frame
 data, clock dividers, power sequencing and shutdown checks. The pin
 waveforms and the effect on cleaning still need hardware verification.
 
+`ARM EOF CLEAR` uses the BCK route and releases SPH at DMA EOF, as Soldered
+does. The transport still waits for I2S TX idle before latching the row.
+Compare it with `ARM BCK CLEAR` to isolate the source-start pulse timing.
+
 After the library command returns, `Panel scan` reports the completed
 frames and the minimum, maximum and total scan durations, excluding bias
 ramp and shutdown. Timing is sampled at frame boundaries. The direct

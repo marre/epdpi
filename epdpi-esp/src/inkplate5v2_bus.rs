@@ -91,11 +91,12 @@ pub trait Inkplate5v2Dma {
     async fn send_prepared_row(&mut self) -> Result<(), Self::Error>;
 
     /// Establish the row controls immediately before starting TX, then
-    /// notify the caller when TX is idle, before reclaiming the DMA buffer.
+    /// optionally notify at DMA EOF and again when TX becomes idle.
     #[cfg(feature = "inkplate-prepared-start")]
     fn send_prepared_with_start<E>(
         &mut self,
         before_start: impl FnOnce() -> Result<(), E>,
+        on_dma_eof: Option<impl FnOnce() -> Result<(), E>>,
         on_idle: impl FnOnce(),
     ) -> Result<(), BoardRowStartError<Self::Error, E>>;
 
@@ -263,12 +264,13 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
     fn send_prepared_with_start<E>(
         &mut self,
         before_start: impl FnOnce() -> Result<(), E>,
+        on_dma_eof: Option<impl FnOnce() -> Result<(), E>>,
         on_idle: impl FnOnce(),
     ) -> Result<(), BoardRowStartError<Self::Error, E>> {
         if !self.armed {
             return Err(BoardRowStartError::Dma(Self::Error::Unprepared));
         }
-        self.tx.send_prepared_with_start(before_start, on_idle)
+        self.tx.send_prepared_with_start(before_start, on_dma_eof, on_idle)
     }
 }
 
@@ -358,6 +360,8 @@ pub struct Inkplate5v2Bus<TX, I2C, DELAY, P> {
     scan_deadline_us: Option<u64>,
     #[cfg(feature = "inkplate-full-refresh")]
     full_refresh_timing: FullRefreshTiming,
+    #[cfg(feature = "inkplate-full-refresh")]
+    release_sph_on_eof: bool,
     #[cfg(feature = "inkplate-mono-dry")]
     mono_row_timing: MonoRowTiming,
     #[cfg(feature = "inkplate-mono-dry")]
@@ -389,6 +393,8 @@ impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
             scan_deadline_us: None,
             #[cfg(feature = "inkplate-full-refresh")]
             full_refresh_timing: FullRefreshTiming::default(),
+            #[cfg(feature = "inkplate-full-refresh")]
+            release_sph_on_eof: false,
             #[cfg(feature = "inkplate-mono-dry")]
             mono_row_timing: MonoRowTiming::default(),
             #[cfg(feature = "inkplate-mono-dry")]
@@ -411,6 +417,14 @@ impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
     #[cfg(feature = "inkplate-full-refresh")]
     pub fn full_refresh_timing(&self) -> FullRefreshTiming {
         self.full_refresh_timing
+    }
+
+    /// Opt in to releasing source start at DMA EOF, as the vendor does.
+    /// The latch still waits for TX idle before advancing the panel row.
+    #[cfg(feature = "inkplate-full-refresh")]
+    pub fn with_eof_source_start(mut self) -> Self {
+        self.release_sph_on_eof = true;
+        self
     }
 
     #[cfg(feature = "inkplate-mono-dry")]
@@ -863,6 +877,11 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         stage(&mut self.tx).map_err(Inkplate5v2BusError::Dma)?;
         #[cfg(feature = "inkplate-mono-dry")]
         let priming_start = if profile { profile_now_us() } else { 0 };
+        #[cfg(all(feature = "inkplate-prepared-start", feature = "inkplate-full-refresh"))]
+        let release_on_eof = self.release_sph_on_eof;
+        #[cfg(all(feature = "inkplate-prepared-start", not(feature = "inkplate-full-refresh")))]
+        let release_on_eof = false;
+        #[cfg(not(feature = "inkplate-prepared-start"))]
         let mut signals = Signals { power: &mut self.power, pins: &mut self.pins };
         #[cfg(not(feature = "inkplate-prepared-start"))]
         {
@@ -871,14 +890,17 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         }
         #[cfg(feature = "inkplate-prepared-start")]
         {
+            // These synchronous callbacks borrow the controls sequentially.
+            let signals = core::cell::RefCell::new(Signals { power: &mut self.power, pins: &mut self.pins });
             #[cfg(feature = "inkplate-mono-dry")]
             let (mut before_tx, mut idle) = (0, 0);
             let result = self.tx.send_prepared_with_start(
                 || {
                     #[cfg(feature = "inkplate-mono-dry")]
                     if profile { before_tx = profile_now_us(); }
-                    timing::row_start(&mut signals)
+                    timing::row_start(&mut *signals.borrow_mut())
                 },
+                release_on_eof.then_some(|| signals.borrow_mut().set_sph(true)),
                 || {
                     #[cfg(feature = "inkplate-mono-dry")]
                     if profile { idle = profile_now_us(); }
@@ -1312,6 +1334,7 @@ mod tests {
         fn send_prepared_with_start<E>(
             &mut self,
             before_start: impl FnOnce() -> Result<(), E>,
+            on_dma_eof: Option<impl FnOnce() -> Result<(), E>>,
             on_idle: impl FnOnce(),
         ) -> Result<(), BoardRowStartError<Self::Error, E>> {
             if self.fail_prime {
@@ -1319,6 +1342,10 @@ mod tests {
             }
             before_start().map_err(BoardRowStartError::Control)?;
             self.send_prepared_row().map_err(BoardRowStartError::Dma)?;
+            if let Some(callback) = on_dma_eof {
+                callback().map_err(BoardRowStartError::Control)?;
+                if let Some(trace) = &self.trace { trace.borrow_mut().push("tx-idle"); }
+            }
             on_idle();
             Ok(())
         }
@@ -1779,6 +1806,18 @@ mod tests {
         assert_eq!(b.tx.preparations, 1);
         assert_eq!(b.tx.transmissions, 1);
         assert_eq!(b.power.state(), PowerState::Uninitialized);
+
+        #[cfg(feature = "inkplate-full-refresh")]
+        {
+            let mut b = b.with_eof_source_start();
+            trace.borrow_mut().clear();
+            b.write_row_inner(&[0u8; INKPLATE5V2_ROW_BYTES]).await.unwrap();
+            b.next_row_inner().await.unwrap();
+            assert_eq!(*trace.borrow(), [
+                "dma-prepared", "sph-low", "ckv-high", "dma-sent", "sph-high",
+                "tx-idle", "sph-high", "ckv-low", "le-high", "le-low",
+            ]);
+        }
     }
     run_both!(packs_before_sph_then_waits_for_dma_before_latch, packs_before_sph_then_waits_for_dma_before_latch_body);
 

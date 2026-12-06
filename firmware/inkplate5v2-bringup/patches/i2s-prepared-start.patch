@@ -46,7 +46,7 @@ index 0304443..3450735 100644
  };
  
  #[doc(hidden)]
-@@ -463,6 +463,70 @@ where
+@@ -463,6 +463,71 @@ where
      }
  }
  
@@ -76,6 +76,7 @@ index 0304443..3450735 100644
 +        self.instance.tx_stop();
 +        self.instance.tx_reset(self.sample_period_cycles);
 +        self.instance.tx_fifo_reset();
++        self.instance.tx_clear_interrupts();
 +        // SAFETY: data remains owned by this operation until DMA is stopped or
 +        // ownership passes to the transfer, as in send().
 +        let prepared = unsafe {
@@ -117,7 +118,16 @@ index 0304443..3450735 100644
  /// Represents an ongoing (or potentially finished) transfer using the I2S
  /// parallel interface.
  #[instability::unstable]
-@@ -699,6 +763,10 @@ pub trait PrivateInstance: crate::private::Sealed {
+@@ -489,3 +554,8 @@ where
++    /// Whether DMA has supplied the final descriptor, even if TX is still draining the FIFO.
++    pub fn is_dma_done(&self) -> bool {
++        self.i2s.instance.regs().int_raw().read().out_total_eof().bit_is_set()
++    }
++
+     /// Waits for the transfer to finish and returns the driver and the
+     /// buffer.
+     pub fn wait(mut self) -> (I2sParallel<'d, Dm>, BUF::Final) {
+@@ -699,6 +769,10 @@ pub trait PrivateInstance: crate::private::Sealed {
          // without this transfers are not reliable!
          xtensa_lx::timer::delay(1);
  

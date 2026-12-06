@@ -210,7 +210,7 @@ bash build-prepared-row-check.sh comparison-refresh
 ```
 
 Flash `target/inkplate5v2-image-comparison.elf`. It offers these four
-one-shot choices for the first 60 seconds after boot:
+one-shot image choices for the first 60 seconds after boot:
 
 | Serial command | Renderer | Image |
 | --- | --- | --- |
@@ -218,6 +218,13 @@ one-shot choices for the first 60 seconds after boot:
 | `ARM DIRECT GRAYSCALE` | Existing direct board diagnostic | Eight-shade test/departure image |
 | `ARM LIBRARY CHRISTMAS` | `EpdDisplay::refresh(Quality16)` | Christmas illustration |
 | `ARM LIBRARY GRAYSCALE` | `EpdDisplay::refresh(Quality16)` | Eight-shade test/departure image |
+
+`ARM LIBRARY CLEAR` runs `EpdDisplay::clear()` as a separate white-screen
+test. It runs the same 48 conditioning passes and one final discharge
+pass, with no grayscale image drawn. After displaying Christmas, reset
+the board and run this command to check whether the previous image is
+still visible on the white screen. If the screen clears, reset again and
+run `ARM LIBRARY GRAYSCALE` to check the test image from a white baseline.
 
 Each boot accepts exactly one command, starts its watchdog only after that
 command, and verifies the normal shutdown state before halting. This makes

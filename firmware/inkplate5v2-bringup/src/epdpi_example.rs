@@ -1,4 +1,4 @@
-//! Render the existing Christmas image through the public epdpi driver.
+//! Exercise the public epdpi driver on the Inkplate 5 Gen 2.
 
 use core::fmt::Debug;
 
@@ -37,22 +37,31 @@ impl ExampleImage {
     }
 }
 
-pub(super) fn image_buffers(
-    psram: &mut Psram,
-    image: ExampleImage,
-) -> Option<(EpdFrameBuffer<'_, Ed052tc4>, &mut [u8])> {
+fn white_psram(psram: &mut Psram, required: usize) -> Option<(&mut [u8], usize)> {
     let (ptr, capacity) = psram.raw_parts();
-    let required = 2 * Ed052tc4::FB_BYTES;
     if ptr.is_null() || capacity < required {
         return None;
     }
-    // SAFETY: this firmware assigns the PSRAM mapping exclusively to these
-    // two buffers. The capacity was checked and no allocator uses this range.
+    // SAFETY: this firmware assigns this PSRAM range exclusively to the display
+    // buffers. The capacity was checked and no allocator uses this range.
     // Initialize every byte before creating references, which borrow Psram.
     let bytes = unsafe {
         ptr.write_bytes(0xff, required);
         core::slice::from_raw_parts_mut(ptr, required)
     };
+    Some((bytes, capacity))
+}
+
+#[cfg(feature = "comparison-refresh")]
+pub(super) fn clear_buffer(psram: &mut Psram) -> Option<&mut [u8]> {
+    white_psram(psram, Ed052tc4::FB_BYTES).map(|(bytes, _)| bytes)
+}
+
+pub(super) fn image_buffers(
+    psram: &mut Psram,
+    image: ExampleImage,
+) -> Option<(EpdFrameBuffer<'_, Ed052tc4>, &mut [u8])> {
+    let (bytes, capacity) = white_psram(psram, 2 * Ed052tc4::FB_BYTES)?;
     let (frame, previous) = bytes.split_at_mut(Ed052tc4::FB_BYTES);
     let mut fb = EpdFrameBuffer::<Ed052tc4>::new(frame).ok()?;
     for (y, line) in image.source().chunks_exact(SOURCE_STRIDE).enumerate() {
@@ -73,11 +82,10 @@ pub(super) fn image_buffers(
     Some((fb, previous))
 }
 
-pub(super) fn refresh_image<B: EpdParallelBus>(
+pub(super) fn update_panel<B: EpdParallelBus>(
     bus: B,
-    frame: EpdFrameBuffer<'_, Ed052tc4>,
+    frame: Option<&EpdFrameBuffer<'_, Ed052tc4>>,
     previous: &mut [u8],
-    image: ExampleImage,
 ) -> Option<(B, bool)>
 where
     B::Error: Debug,
@@ -92,15 +100,17 @@ where
     };
 
     let start = Instant::now();
-    // Quality16 performs the complete panel-specific conditioning and draws
-    // all eight physical shades. Its driver updates the previous buffer.
-    let passed = match display.refresh(&frame, RefreshMode::Quality16) {
+    let (operation, result) = match frame {
+        Some(frame) => ("refresh", display.refresh(frame, RefreshMode::Quality16)),
+        None => ("clear", display.clear()),
+    };
+    let passed = match result {
         Ok(()) => {
-            println!("EpdDisplay {} refresh completed in {} us.", image.name(), start.elapsed().as_micros());
+            println!("EpdDisplay::{operation} completed in {} us.", start.elapsed().as_micros());
             true
         }
         Err(error) => {
-            println!("EpdDisplay::refresh failed: {error:?}");
+            println!("EpdDisplay::{operation} failed: {error:?}");
             false
         }
     };

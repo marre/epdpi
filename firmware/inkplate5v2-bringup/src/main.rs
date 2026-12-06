@@ -12,6 +12,11 @@
 #[cfg(any(feature = "library-refresh", feature = "comparison-refresh"))]
 mod epdpi_example;
 
+#[cfg(feature = "comparison-refresh")]
+use epdpi_esp::inkplate5v2_bus::MonoPattern;
+#[cfg(feature = "comparison-refresh")]
+use epdpi_example::ExampleImage;
+
 use esp_backtrace as _;
 use epdpi_esp::inkplate5v2_power::{ExpanderSnapshot, Inkplate5v2Power};
 use esp_hal::{
@@ -49,32 +54,27 @@ use esp_hal::{
 
 esp_bootloader_esp_idf::esp_app_desc!();
 
-/// The four intentionally armed visual comparisons in the combined image.
 #[cfg(feature = "comparison-refresh")]
 #[derive(Clone, Copy)]
 enum ComparisonChoice {
-    DirectChristmas,
-    DirectGrayscale,
-    LibraryChristmas,
-    LibraryGrayscale,
+    Direct(MonoPattern),
+    Library(LibraryUpdate),
 }
 
 #[cfg(feature = "comparison-refresh")]
-impl ComparisonChoice {
-    fn library_image(self) -> Option<epdpi_example::ExampleImage> {
-        match self {
-            Self::LibraryChristmas => Some(epdpi_example::ExampleImage::Christmas),
-            Self::LibraryGrayscale => Some(epdpi_example::ExampleImage::GrayscaleTest),
-            Self::DirectChristmas | Self::DirectGrayscale => None,
-        }
-    }
+#[derive(Clone, Copy)]
+enum LibraryUpdate {
+    Image(ExampleImage),
+    Clear,
+}
 
-    fn direct_pattern(self) -> Option<epdpi_esp::inkplate5v2_bus::MonoPattern> {
-        use epdpi_esp::inkplate5v2_bus::MonoPattern;
+#[cfg(feature = "comparison-refresh")]
+impl LibraryUpdate {
+    fn label(self) -> &'static str {
         match self {
-            Self::DirectChristmas => Some(MonoPattern::Christmas),
-            Self::DirectGrayscale => Some(MonoPattern::Grayscale),
-            Self::LibraryChristmas | Self::LibraryGrayscale => None,
+            Self::Image(ExampleImage::Christmas) => "Christmas refresh",
+            Self::Image(ExampleImage::GrayscaleTest) => "GrayscaleTest refresh",
+            Self::Clear => "white clear",
         }
     }
 }
@@ -390,15 +390,24 @@ fn main() -> ! {
         #[cfg(feature = "comparison-refresh")]
         let choice = {
             let commands = [
-                ("ARM DIRECT CHRISTMAS", ComparisonChoice::DirectChristmas),
-                ("ARM DIRECT GRAYSCALE", ComparisonChoice::DirectGrayscale),
-                ("ARM LIBRARY CHRISTMAS", ComparisonChoice::LibraryChristmas),
-                ("ARM LIBRARY GRAYSCALE", ComparisonChoice::LibraryGrayscale),
+                (
+                    "ARM DIRECT CHRISTMAS",
+                    ComparisonChoice::Direct(MonoPattern::Christmas),
+                ),
+                (
+                    "ARM DIRECT GRAYSCALE",
+                    ComparisonChoice::Direct(MonoPattern::Grayscale),
+                ),
+                (
+                    "ARM LIBRARY CHRISTMAS",
+                    ComparisonChoice::Library(LibraryUpdate::Image(ExampleImage::Christmas)),
+                ),
+                (
+                    "ARM LIBRARY GRAYSCALE",
+                    ComparisonChoice::Library(LibraryUpdate::Image(ExampleImage::GrayscaleTest)),
+                ),
+                ("ARM LIBRARY CLEAR", ComparisonChoice::Library(LibraryUpdate::Clear)),
             ];
-            esp_println::println!("Send one of these commands followed by Enter within 60 seconds:");
-            for &(command, _) in &commands {
-                esp_println::println!("  {command}");
-            }
             let Some(choice) = wait_for_arm(&mut arming_uart, &commands) else {
                 esp_println::println!("Arming cancelled. Halted.");
                 halt();
@@ -424,7 +433,7 @@ fn main() -> ! {
         let mut watchdog = {
             use esp_hal::timer::timg::{MwdtStage, TimerGroup};
             #[cfg(feature = "comparison-refresh")]
-            let timeout = if choice.library_image().is_some() {
+            let timeout = if matches!(choice, ComparisonChoice::Library(_)) {
                 Duration::from_secs(10)
             } else {
                 Duration::from_secs(8)
@@ -488,16 +497,29 @@ fn main() -> ! {
         let mut bus = bus;
 
         #[cfg(feature = "comparison-refresh")]
-        {
-            if let Some(image) = choice.library_image() {
-                let Some((frame, previous)) = epdpi_example::image_buffers(&mut comparison_psram, image) else {
+        match choice {
+            ComparisonChoice::Library(update) => {
+                let buffers = match update {
+                    LibraryUpdate::Image(image) => {
+                        epdpi_example::image_buffers(&mut comparison_psram, image)
+                            .map(|(frame, previous)| (Some(frame), previous))
+                    }
+                    LibraryUpdate::Clear => {
+                        epdpi_example::clear_buffer(&mut comparison_psram)
+                            .map(|previous| (None, previous))
+                    }
+                };
+                let Some((frame, previous)) = buffers else {
                     watchdog.disable();
-                    esp_println::println!("PSRAM unavailable or too small for both framebuffers. Halted.");
+                    esp_println::println!("PSRAM unavailable or too small for the display buffers. Halted.");
                     halt();
                 };
-                esp_println::println!("Starting armed EpdDisplay refresh: {image:?}.");
-                let Some((mut bus, passed)) = epdpi_example::refresh_image(
-                    bus.with_full_refresh(), frame, previous, image,
+                let label = update.label();
+                esp_println::println!("Starting armed EpdDisplay {label}.");
+                let Some((mut bus, passed)) = epdpi_example::update_panel(
+                    bus.with_full_refresh(),
+                    frame.as_ref(),
+                    previous,
                 ) else {
                     watchdog.disable();
                     halt();
@@ -510,7 +532,7 @@ fn main() -> ! {
                         if passed && !snapshot.pgood_pin_high() && !snapshot.clock_enabled()
                             && bus.power().pmic_fault_snapshot().awake_off_verified
                         {
-                            esp_println::println!("PASS: EpdDisplay {image:?} refresh; shutdown verified.");
+                            esp_println::println!("PASS: EpdDisplay {label}; shutdown verified.");
                         } else {
                             esp_println::println!("FAIL: EpdDisplay refresh or shutdown verification.");
                         }
@@ -520,7 +542,9 @@ fn main() -> ! {
                 if !passed {
                     esp_println::println!("PMIC fault evidence: {:?}", bus.power().pmic_fault_snapshot());
                 }
-            } else if let Some(pattern) = choice.direct_pattern() {
+                halt();
+            }
+            ComparisonChoice::Direct(pattern) => {
                 esp_println::println!("Starting armed direct refresh: {pattern:?}.");
                 let check = bus.check_mono_pattern(pattern);
                 let final_snapshot = bus.inspect();
@@ -550,20 +574,16 @@ fn main() -> ! {
                     }
                     _ => esp_println::println!("FAIL: final shutdown readback."),
                 }
-            } else {
-                watchdog.disable();
-                esp_println::println!("FAIL: no comparison choice matched. Halted.");
+                halt();
             }
-            halt();
         }
 
         #[cfg(feature = "library-refresh")]
         {
-            let Some((mut bus, passed)) = epdpi_example::refresh_image(
+            let Some((mut bus, passed)) = epdpi_example::update_panel(
                 bus.with_full_refresh(),
-                frame,
+                Some(&frame),
                 previous,
-                epdpi_example::ExampleImage::Christmas,
             ) else {
                 watchdog.disable();
                 halt();

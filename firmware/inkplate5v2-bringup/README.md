@@ -45,6 +45,33 @@ cancellation/reset cannot guarantee cleanup. GPIO high-Z shutdown is
 implemented but its electrical behavior remains unmeasured. See the
 [PMIC hardening notes](../../docs/inkplate5v2-pmic-hardening.md).
 
+## Isolated I2S1 DMA check
+
+After the low-voltage cycle test passes, use this separate image to exercise
+100 transfers of 336 bytes through the pinned HAL on I2S1.
+It leaves the I2S clock and data unrouted and makes no panel GPIO, PCAL or
+PMIC writes. The serial log checks internal transfer completion only.
+
+Build on Ubuntu from this directory:
+
+```sh
+cargo +esp build --release --features dma-check --bin inkplate5v2-dma-check \
+  --target xtensa-esp32-none-elf -Zbuild-std=core,alloc
+```
+
+Copy `target/xtensa-esp32-none-elf/release/inkplate5v2-dma-check` to Windows as
+`inkplate5v2-dma-check.elf`. Flash from PowerShell with the board's COM port:
+
+```powershell
+espflash flash --chip esp32 --port COM5 --monitor .\inkplate5v2-dma-check.elf
+```
+
+The test starts on a power-on reset and ends with
+`PASS: 100/100 isolated I2S1 DMA rows`. If I2S stalls inside the HAL, the
+timer-group watchdog resets the ESP32 and the diagnostic reports the reset
+reason without starting another run. Save the last row logged and the reset
+reason if that happens.
+
 ## Repeated low-voltage test
 
 Only after the read-only and single-cycle tests succeed, build and flash

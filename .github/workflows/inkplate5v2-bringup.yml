@@ -62,6 +62,9 @@ jobs:
       - name: Build opt-in one-shot bias diagnostic
         working-directory: firmware/inkplate5v2-bringup
         run: cargo build --release --features pmic-bias-check --target xtensa-esp32-none-elf -Zbuild-std=core,alloc
+      - name: Build isolated I2S1 DMA diagnostic
+        working-directory: firmware/inkplate5v2-bringup
+        run: cargo build --release --features dma-check --bin inkplate5v2-dma-check --target xtensa-esp32-none-elf -Zbuild-std=core,alloc
       - name: Check ordinary read-only image still builds
         working-directory: firmware/inkplate5v2-diagnostic
         run: cargo build --release --target xtensa-esp32-none-elf -Zbuild-std=core,alloc

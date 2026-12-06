@@ -4,14 +4,21 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false
+default-run = "inkplate5v2-bringup"
 description = "Staged, high-voltage-locked Inkplate 5 Gen 2 ESP32 bring-up firmware"
 
 # An independent workspace, like the first-stage diagnostic.
 # The separate bias diagnostic requires an explicit serial command on every boot.
 [workspace]
 
+[[bin]]
+name = "inkplate5v2-dma-check"
+path = "src/bin/inkplate5v2-dma-check.rs"
+required-features = ["dma-check"]
+
 [features]
 default = []
+dma-check = []
 low-voltage-prep = []
 low-voltage-cycles = ["low-voltage-prep"]
 pmic-standby-check = []

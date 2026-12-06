@@ -8,7 +8,8 @@ case "${1:-row}" in
     mono-dry-240) feature=mono-dry-240; image=inkplate5v2-mono-dry-240.elf ;;
     mono-first-refresh) feature=mono-first-refresh; image=inkplate5v2-first-refresh.elf ;;
     library-refresh) feature=library-refresh; image=inkplate5v2-library-christmas.elf ;;
-    *) printf 'Usage: %s [row|mono-dry|mono-dry-240|mono-first-refresh|library-refresh]\n' "$0" >&2; exit 2 ;;
+    comparison-refresh) feature=comparison-refresh; image=inkplate5v2-image-comparison.elf ;;
+    *) printf 'Usage: %s [row|mono-dry|mono-dry-240|mono-first-refresh|library-refresh|comparison-refresh]\n' "$0" >&2; exit 2 ;;
 esac
 revision=7d89defe15b838fd0171f168c84c5d684748b65a
 upstream=https://github.com/esp-rs/esp-hal.git

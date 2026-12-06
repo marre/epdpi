@@ -11,9 +11,35 @@ const SOURCE_HEIGHT: usize = 360;
 const SOURCE_STRIDE: usize = SOURCE_WIDTH / 2;
 const CHRISTMAS: &[u8; SOURCE_STRIDE * SOURCE_HEIGHT] =
     include_bytes!("../../../epdpi-esp/assets/inkplate-christmas-gray.bin");
+const GRAYSCALE_TEST: &[u8; SOURCE_STRIDE * SOURCE_HEIGHT] =
+    include_bytes!("../../../epdpi-esp/assets/inkplate-departures-gray.bin");
 
-pub(super) fn christmas_buffers(
+/// Artwork rendered through the public `EpdDisplay` API in the board example.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ExampleImage {
+    Christmas,
+    GrayscaleTest,
+}
+
+impl ExampleImage {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Christmas => "Christmas",
+            Self::GrayscaleTest => "grayscale test image",
+        }
+    }
+
+    const fn source(self) -> &'static [u8; SOURCE_STRIDE * SOURCE_HEIGHT] {
+        match self {
+            Self::Christmas => CHRISTMAS,
+            Self::GrayscaleTest => GRAYSCALE_TEST,
+        }
+    }
+}
+
+pub(super) fn image_buffers(
     psram: &mut Psram,
+    image: ExampleImage,
 ) -> Option<(EpdFrameBuffer<'_, Ed052tc4>, &mut [u8])> {
     let (ptr, capacity) = psram.raw_parts();
     let required = 2 * Ed052tc4::FB_BYTES;
@@ -29,7 +55,7 @@ pub(super) fn christmas_buffers(
     };
     let (frame, previous) = bytes.split_at_mut(Ed052tc4::FB_BYTES);
     let mut fb = EpdFrameBuffer::<Ed052tc4>::new(frame).ok()?;
-    for (y, line) in CHRISTMAS.chunks_exact(SOURCE_STRIDE).enumerate() {
+    for (y, line) in image.source().chunks_exact(SOURCE_STRIDE).enumerate() {
         for (pair, &shades) in line.iter().enumerate() {
             let x = pair as u32 * 4;
             let y = y as u32 * 2;
@@ -43,14 +69,15 @@ pub(super) fn christmas_buffers(
             }
         }
     }
-    println!("Christmas drawn into EPDPi Gray4 framebuffer; PSRAM capacity={capacity} bytes.");
+    println!("{} drawn into EPDPi Gray4 framebuffer; PSRAM capacity={capacity} bytes.", image.name());
     Some((fb, previous))
 }
 
-pub(super) fn refresh_christmas<B: EpdParallelBus>(
+pub(super) fn refresh_image<B: EpdParallelBus>(
     bus: B,
     frame: EpdFrameBuffer<'_, Ed052tc4>,
     previous: &mut [u8],
+    image: ExampleImage,
 ) -> Option<(B, bool)>
 where
     B::Error: Debug,
@@ -69,7 +96,7 @@ where
     // all eight physical shades. Its driver updates the previous buffer.
     let passed = match display.refresh(&frame, RefreshMode::Quality16) {
         Ok(()) => {
-            println!("EpdDisplay::refresh completed in {} us.", start.elapsed().as_micros());
+            println!("EpdDisplay {} refresh completed in {} us.", image.name(), start.elapsed().as_micros());
             true
         }
         Err(error) => {

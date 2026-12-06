@@ -200,6 +200,30 @@ serial command and performs a single refresh. The previous buffer starts
 white and the full `Quality16` refresh performs its own conditioning,
 independent of what was previously displayed.
 
+## Four-way direct versus epdpi comparison
+
+To compare the established direct diagnostic path with `EpdDisplay` using
+the same two images, build one deliberately armed image:
+
+```sh
+bash build-prepared-row-check.sh comparison-refresh
+```
+
+Flash `target/inkplate5v2-image-comparison.elf`. It offers these four
+one-shot choices for the first 60 seconds after boot:
+
+| Serial command | Renderer | Image |
+| --- | --- | --- |
+| `ARM DIRECT CHRISTMAS` | Existing direct board diagnostic | Christmas illustration |
+| `ARM DIRECT GRAYSCALE` | Existing direct board diagnostic | Eight-shade test/departure image |
+| `ARM LIBRARY CHRISTMAS` | `EpdDisplay::refresh(Quality16)` | Christmas illustration |
+| `ARM LIBRARY GRAYSCALE` | `EpdDisplay::refresh(Quality16)` | Eight-shade test/departure image |
+
+Each boot accepts exactly one command, starts its watchdog only after that
+command, and verifies the normal shutdown state before halting. This makes
+the visual comparison repeatable without combining two high-voltage refreshes
+in one boot.
+
 ## Repeated low-voltage test
 
 Only after the read-only and single-cycle tests succeed, build and flash

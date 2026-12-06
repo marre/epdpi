@@ -345,3 +345,18 @@ OUTPUT1=FE and DIR1=FE, with PWR_GOOD low and the clock gate off.
 This records one visible full refresh from the fixed diagnostic.
 Repeatability, fine pixel ordering, grayscale and partial refresh remain
 untested here. The general display API still denies power-on.
+
+## First visible grayscale refresh, 2026-12-06
+
+The `f301300` image completed the armed Christmas illustration at
+240 MHz. The maintainer reported that the image looked good. This
+confirms one visible full-screen grayscale refresh on the tested board.
+The artwork uses all eight target levels. The report did not separately
+assess whether each neighboring pair of levels was distinguishable.
+
+All 58 passes and 41,760 rows finished in 2,845,373 us, with pass times
+of 37,592–72,541 us. Stage, priming, TX, reclaim and latch totals were
+122,912, 314,092, 968,189, 115,571 and 318,965 us. Another 1,005,644 us
+fell outside the measured phases. Shutdown verified with final PCAL
+readbacks INPUT0=00, OUTPUT0=C0, DIR0=C7, OUTPUT1=FE and DIR1=FE,
+PWR_GOOD low and the clock gate off.

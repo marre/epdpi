@@ -366,6 +366,18 @@ fn main() -> ! {
             }
             match (result, final_snapshot) {
                 (Ok(timing), Ok(snapshot)) if !snapshot.pgood_pin_high() && !snapshot.clock_enabled() => {
+                    let row = &timing.row_timing;
+                    esp_println::println!("Row timing: {} samples; total/max in us", row.rows);
+                    for (label, phase) in [
+                        ("pack", &row.pack), ("prime", &row.prime), ("TX", &row.tx),
+                        ("reclaim", &row.reclaim), ("latch", &row.latch),
+                    ] {
+                        esp_println::println!("  {label}: {} / {}", phase.total_us, phase.max_us);
+                    }
+                    esp_println::println!(
+                        "Outside measured row phases: {} us",
+                        timing.scan_us.saturating_sub(row.total_us()),
+                    );
                     esp_println::println!(
                         "PASS: {} monochrome dry passes; min/max={} / {} us; scan={} us; bias never requested; shutdown verified.",
                         timing.passes, timing.min_pass_us, timing.max_pass_us, timing.scan_us,

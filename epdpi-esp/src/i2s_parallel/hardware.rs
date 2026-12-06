@@ -148,13 +148,14 @@ impl Esp32I2sTx {
     }
 
     async fn send_prepared(&mut self) -> Result<(), I2sTxError> {
-        self.send_prepared_using(Parallel::send, I2sTxError::Dma, core::convert::identity)
+        self.send_prepared_using(Parallel::send, I2sTxError::Dma, core::convert::identity, || {})
     }
 
     #[cfg(feature = "inkplate-prepared-start")]
     pub(crate) fn send_prepared_with_start<E>(
         &mut self,
         before_start: impl FnOnce() -> Result<(), E>,
+        on_idle: impl FnOnce(),
     ) -> Result<(), crate::inkplate5v2_bus::BoardRowStartError<I2sTxError, E>> {
         use crate::inkplate5v2_bus::BoardRowStartError;
         self.send_prepared_using(
@@ -165,6 +166,7 @@ impl Esp32I2sTx {
                 I2sParallelStartError::BeforeStart(error) => BoardRowStartError::Control(error),
             },
             BoardRowStartError::Dma,
+            on_idle,
         )
     }
 
@@ -173,6 +175,7 @@ impl Esp32I2sTx {
         send: impl FnOnce(Parallel, DmaTxBuf) -> SendResult<StartError>,
         map_start: impl FnOnce(StartError) -> Error,
         map_error: impl FnOnce(I2sTxError) -> Error,
+        on_idle: impl FnOnce(),
     ) -> Result<(), Error> {
         if !self.prepared {
             return Err(map_error(I2sTxError::Unprepared));
@@ -204,6 +207,7 @@ impl Esp32I2sTx {
                     }
                     core::hint::spin_loop();
                 }
+                on_idle();
                 let (i2s, buffer) = transfer.wait();
                 self.i2s = Some(i2s);
                 self.buffer = Some(buffer);

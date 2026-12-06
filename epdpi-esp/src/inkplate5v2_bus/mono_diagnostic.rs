@@ -48,6 +48,70 @@ impl Pass {
     }
 }
 
+pub(super) fn profile_now_us() -> u64 {
+    #[cfg(feature = "esp32")]
+    { esp_hal::time::Instant::now().duration_since_epoch().as_micros() }
+    // Host-only bus tests check sequencing, not timing.
+    #[cfg(not(feature = "esp32"))]
+    { 0 }
+}
+
+/// CPU-observed elapsed times accumulated across successful rows.
+#[derive(Debug, Default)]
+pub struct PhaseTiming {
+    /// Sum over all sampled rows.
+    pub total_us: u64,
+    /// Maximum observed duration of this phase in a single row.
+    pub max_us: u64,
+}
+
+impl PhaseTiming {
+    fn record(&mut self, start: u64, end: u64) {
+        let elapsed = end.saturating_sub(start);
+        self.total_us += elapsed;
+        self.max_us = self.max_us.max(elapsed);
+    }
+}
+
+/// Timing breakdown for the completed dry-run rows.
+#[derive(Debug, Default)]
+pub struct MonoRowTiming {
+    /// Number of successfully transmitted and latched rows.
+    pub rows: usize,
+    /// Packing the row and setting its length.
+    pub pack: PhaseTiming,
+    /// Resetting TX, preparing DMA, and priming the FIFO.
+    pub prime: PhaseTiming,
+    /// From the SPH/CKV hook through the software observation of TX idle.
+    pub tx: PhaseTiming,
+    /// Returning the I2S and DMA buffer to the row transmitter.
+    pub reclaim: PhaseTiming,
+    /// SPH, CKV and LE row-end sequence.
+    pub latch: PhaseTiming,
+}
+
+impl MonoRowTiming {
+    pub(super) fn record_row(
+        &mut self,
+        [pack, prime, tx, idle, reclaimed]: [u64; 5],
+        latch: u64,
+        done: u64,
+    ) {
+        self.pack.record(pack, prime);
+        self.prime.record(prime, tx);
+        self.tx.record(tx, idle);
+        self.reclaim.record(idle, reclaimed);
+        self.latch.record(latch, done);
+        self.rows += 1;
+    }
+
+    /// Sum of the measured row phases. Gaps and between-pass work are excluded.
+    pub fn total_us(&self) -> u64 {
+        self.pack.total_us + self.prime.total_us + self.tx.total_us
+            + self.reclaim.total_us + self.latch.total_us
+    }
+}
+
 /// Timing measured on the CPU around complete passes of the dry waveform.
 #[derive(Debug)]
 pub struct MonoDryTiming {
@@ -59,6 +123,8 @@ pub struct MonoDryTiming {
     pub max_pass_us: u64,
     /// Total scan time, including between-pass checks.
     pub scan_us: u64,
+    /// Breakdown of row execution time.
+    pub row_timing: MonoRowTiming,
 }
 
 type DryResult<I, P, T> = Result<MonoDryTiming, Inkplate5v2BusError<I, P, T>>;
@@ -72,6 +138,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         if self.faulted {
             return Err(Inkplate5v2BusError::Faulted);
         }
+        self.mono_row_timing = MonoRowTiming::default();
         let result = self.run_mono_dry();
         let shutdown = self.shutdown_panel();
         self.faulted = true;
@@ -86,6 +153,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             min_pass_us: u64::MAX,
             max_pass_us: 0,
             scan_us: 0,
+            row_timing: MonoRowTiming::default(),
         };
         for (pass, repeat) in PASSES {
             let rows = pass.rows();
@@ -109,6 +177,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         }
         self.power.verify_logic_ready(true).map_err(Inkplate5v2BusError::Power)?;
         timing.scan_us = self.power.now_us().saturating_sub(started);
+        timing.row_timing = core::mem::take(&mut self.mono_row_timing);
         Ok(timing)
     }
 }
@@ -116,6 +185,18 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn row_timing_aggregates_phases_without_counting_gaps() {
+        let mut timing = MonoRowTiming::default();
+        timing.record_row([10, 12, 15, 25, 26], 30, 34);
+        timing.record_row([40, 41, 46, 58, 60], 61, 64);
+        assert_eq!(timing.rows, 2);
+        let phases = [&timing.pack, &timing.prime, &timing.tx, &timing.reclaim, &timing.latch];
+        assert_eq!(phases.map(|phase| phase.total_us), [3, 8, 22, 3, 7]);
+        assert_eq!(phases.map(|phase| phase.max_us), [2, 5, 12, 2, 4]);
+        assert_eq!(timing.total_us(), 43);
+    }
 
     #[test]
     fn monochrome_pattern_uses_both_vendor_drawing_passes() {

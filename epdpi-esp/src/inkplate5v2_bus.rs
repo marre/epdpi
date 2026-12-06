@@ -49,7 +49,9 @@ pub const INKPLATE5V2_ROWS: usize = 720;
 #[cfg(feature = "inkplate-mono-dry")]
 mod mono_diagnostic;
 #[cfg(feature = "inkplate-mono-dry")]
-pub use mono_diagnostic::MonoDryTiming;
+pub use mono_diagnostic::{MonoDryTiming, MonoRowTiming, PhaseTiming};
+#[cfg(feature = "inkplate-mono-dry")]
+use mono_diagnostic::profile_now_us;
 
 /// Failure while preparing a row or switching its control pins.
 #[cfg(feature = "inkplate-prepared-start")]
@@ -83,11 +85,13 @@ pub trait Inkplate5v2Dma {
     /// Transmit the already prepared row. Returns after DMA completion.
     async fn send_prepared_row(&mut self) -> Result<(), Self::Error>;
 
-    /// Establish the row controls immediately before starting TX.
+    /// Establish the row controls immediately before starting TX, then
+    /// notify the caller when TX is idle, before reclaiming the DMA buffer.
     #[cfg(feature = "inkplate-prepared-start")]
     fn send_prepared_with_start<E>(
         &mut self,
         before_start: impl FnOnce() -> Result<(), E>,
+        on_idle: impl FnOnce(),
     ) -> Result<(), BoardRowStartError<Self::Error, E>>;
 
 }
@@ -230,11 +234,12 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
     fn send_prepared_with_start<E>(
         &mut self,
         before_start: impl FnOnce() -> Result<(), E>,
+        on_idle: impl FnOnce(),
     ) -> Result<(), BoardRowStartError<Self::Error, E>> {
         if !self.armed {
             return Err(BoardRowStartError::Dma(Self::Error::Unprepared));
         }
-        self.tx.send_prepared_with_start(before_start)
+        self.tx.send_prepared_with_start(before_start, on_idle)
     }
 }
 
@@ -293,6 +298,10 @@ pub struct Inkplate5v2Bus<TX, I2C, DELAY, P> {
     frame_open: bool,
     row_pending: bool,
     completed_rows: usize,
+    #[cfg(feature = "inkplate-mono-dry")]
+    mono_row_timing: MonoRowTiming,
+    #[cfg(feature = "inkplate-mono-dry")]
+    mono_row_stamps: [u64; 5],
 }
 
 impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
@@ -314,6 +323,10 @@ impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
             frame_open: false,
             row_pending: false,
             completed_rows: 0,
+            #[cfg(feature = "inkplate-mono-dry")]
+            mono_row_timing: MonoRowTiming::default(),
+            #[cfg(feature = "inkplate-mono-dry")]
+            mono_row_stamps: [0; 5],
         }
     }
 
@@ -703,7 +716,11 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     {
         // Pack/size DMA data while SPH is still high. This avoids moving
         // 336 bytes and resizing descriptors in the time-critical interval.
+        #[cfg(feature = "inkplate-mono-dry")]
+        let pack_start = profile_now_us();
         self.tx.prepare_vendor_row(data).map_err(Inkplate5v2BusError::Dma)?;
+        #[cfg(feature = "inkplate-mono-dry")]
+        let priming_start = profile_now_us();
         let mut signals = Signals { power: &mut self.power, pins: &mut self.pins };
         #[cfg(not(feature = "inkplate-prepared-start"))]
         {
@@ -711,10 +728,32 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             self.tx.send_prepared_row().await.map_err(Inkplate5v2BusError::Dma)
         }
         #[cfg(feature = "inkplate-prepared-start")]
-        match self.tx.send_prepared_with_start(|| timing::row_start(&mut signals)) {
-            Ok(()) => Ok(()),
-            Err(BoardRowStartError::Dma(error)) => Err(Inkplate5v2BusError::Dma(error)),
-            Err(BoardRowStartError::Control(error)) => Err(Self::signal_error(error)),
+        {
+            #[cfg(feature = "inkplate-mono-dry")]
+            let (mut before_tx, mut idle) = (0, 0);
+            let result = self.tx.send_prepared_with_start(
+                || {
+                    #[cfg(feature = "inkplate-mono-dry")]
+                    { before_tx = profile_now_us(); }
+                    timing::row_start(&mut signals)
+                },
+                || {
+                    #[cfg(feature = "inkplate-mono-dry")]
+                    { idle = profile_now_us(); }
+                },
+            );
+            match result {
+                Ok(()) => {
+                    #[cfg(feature = "inkplate-mono-dry")]
+                    {
+                        let reclaimed = profile_now_us();
+                        self.mono_row_stamps = [pack_start, priming_start, before_tx, idle, reclaimed];
+                    }
+                    Ok(())
+                }
+                Err(BoardRowStartError::Dma(error)) => Err(Inkplate5v2BusError::Dma(error)),
+                Err(BoardRowStartError::Control(error)) => Err(Self::signal_error(error)),
+            }
         }
     }
 
@@ -729,7 +768,17 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         if !self.frame_open || !self.row_pending {
             return Err(Inkplate5v2BusError::Faulted);
         }
+        #[cfg(feature = "inkplate-mono-dry")]
+        let latch_start = profile_now_us();
         self.latch_row().await?;
+        #[cfg(feature = "inkplate-mono-dry")]
+        {
+            self.mono_row_timing.record_row(
+                self.mono_row_stamps,
+                latch_start,
+                profile_now_us(),
+            );
+        }
         self.row_pending = false;
         self.completed_rows += 1;
         Ok(())
@@ -1090,12 +1139,15 @@ mod tests {
         fn send_prepared_with_start<E>(
             &mut self,
             before_start: impl FnOnce() -> Result<(), E>,
+            on_idle: impl FnOnce(),
         ) -> Result<(), BoardRowStartError<Self::Error, E>> {
             if self.fail_prime {
                 return Err(BoardRowStartError::Dma(BusFault));
             }
             before_start().map_err(BoardRowStartError::Control)?;
-            self.send_prepared_row().map_err(BoardRowStartError::Dma)
+            self.send_prepared_row().map_err(BoardRowStartError::Dma)?;
+            on_idle();
+            Ok(())
         }
     }
 
@@ -1357,6 +1409,7 @@ mod tests {
         let mut bus = bus();
         let result = bus.check_mono_dry().unwrap();
         assert_eq!(result.passes, 53);
+        assert_eq!(result.row_timing.rows, 53 * INKPLATE5V2_ROWS);
         let (tx, power, _) = bus.release();
         assert_eq!(tx.transmissions, 53 * INKPLATE5V2_ROWS);
         let (i2c, _) = power.release();

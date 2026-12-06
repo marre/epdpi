@@ -327,3 +327,21 @@ reclaim and latch were 95,420, 324,673, 896,900, 76,614 and 356,236 us.
 Another 533,401 us fell outside the measured phases. No bias was
 requested and shutdown readbacks passed. The first visible refresh uses
 this CPU setting and the same prepared-start monochrome waveform.
+
+## First visible monochrome refresh, 2026-12-06
+
+The `733e58a` image completed one armed 53-pass monochrome refresh
+at 240 MHz. The maintainer observed the intended four fields: black
+then white on the top row, white then black on the bottom row. This
+confirmed the complete visible diagnostic on the tested board.
+
+The scan transferred 38,160 rows in 2,251,150 us, with pass times of
+36,482–37,002 us. Stage, priming, TX, reclaim and latch phase totals
+were 82,886, 286,973, 899,011, 103,175 and 271,905 us. Another
+607,200 us fell outside the measured row phases. The firmware reported
+verified shutdown. Final readbacks were INPUT0=00, OUTPUT0=C0, DIR0=C7,
+OUTPUT1=FE and DIR1=FE, with PWR_GOOD low and the clock gate off.
+
+This records one visible full refresh from the fixed diagnostic.
+Repeatability, fine pixel ordering, grayscale and partial refresh remain
+untested here. The general display API still denies power-on.

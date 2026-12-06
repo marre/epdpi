@@ -134,6 +134,9 @@ Compare the timing block to the default 80 MHz run.
 
 ## Experimental first visible refresh
 
+This test produced the expected four fields in one armed run on the
+maintainer's board. See the [hardware validation record](../../docs/inkplate5v2-hardware-validation.md#first-visible-monochrome-refresh-2026-12-06).
+
 After the 240 MHz logic-only scan passes, build and flash the separate
 `mono-first-refresh` variant. It performs the same complete 53-pass
 monochrome waveform on a fixed checkerboard, using the previously tested

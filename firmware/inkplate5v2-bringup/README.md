@@ -170,6 +170,19 @@ deviation from Soldered, not a validated production configuration.
 If the transfer times out or the data/clock counts are truncated, do
 not promote it. The original fast probe remains the baseline.
 
+The first stop-probe run (3bf6ff3) measured exactly 336 CL edges,
+319 with SPH low, 320 with D1 high, zero with D0 high and one LE.
+CONF1 read back 0x108; shutdown was verified. The follow-up explicitly
+waits for TX idle after EOF/SPH release with the existing 25 ms
+deadline, before latching the row. The same stop-probe binary accepts
+`ARM PROBE REPEAT`, a bounded 32-row logic-only test alternating
+0xAA, 0x55, 0x00 and 0xFF with 16 zero pad bytes per row.
+It validates CL, D0, D1 and LE counts for every row, reports the
+SPH-low range and checks shutdown. The panel bias and OE remain off;
+no vertical scan start is issued. Counts are at the ESP32 pads and
+do not establish bit order or panel-side signal integrity. Re-run
+`ARM PROBE REFERENCE` on a separate boot to compare the idle-wait change.
+
 Compare the results with the vendor probe using the same measurement
 window. Register readback and pad counts are necessary but do not prove
 electrical equivalence at the panel. Do not energize the display using

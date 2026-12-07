@@ -452,8 +452,13 @@ fn main() -> ! {
         #[cfg(feature = "clock-probe")]
         let probe_mode = {
             use clock_probe::ProbeMode;
-            #[cfg(feature = "direct-clock-probe")]
+            #[cfg(all(feature = "direct-clock-probe", not(feature = "direct-stop-probe")))]
             let commands = [("ARM PROBE REFERENCE", ProbeMode::Reference)];
+            #[cfg(feature = "direct-stop-probe")]
+            let commands = [
+                ("ARM PROBE REFERENCE", ProbeMode::Reference),
+                ("ARM PROBE REPEAT", ProbeMode::Repeat),
+            ];
             #[cfg(not(feature = "direct-clock-probe"))]
             let commands = [
                 ("ARM PROBE WS", ProbeMode::Ws),
@@ -565,6 +570,8 @@ fn main() -> ! {
         let tx = match probe_mode {
             clock_probe::ProbeMode::Ws => tx.with_clock_probe_inputs(),
             clock_probe::ProbeMode::Reference => tx.with_clock_probe_inputs().with_reference_row(),
+            #[cfg(feature = "direct-stop-probe")]
+            clock_probe::ProbeMode::Repeat => tx.with_clock_probe_inputs().with_reference_row(),
             _ => tx.with_clock_probe_inputs().with_vendor_bck(),
         };
         #[cfg(feature = "comparison-refresh")]
@@ -575,7 +582,11 @@ fn main() -> ! {
         };
         let bus = Inkplate5v2Bus::new(tx, power, pins);
         #[cfg(feature = "clock-probe")]
-        let bus = if matches!(probe_mode, clock_probe::ProbeMode::BckEof | clock_probe::ProbeMode::Reference) {
+        let release_on_eof = matches!(probe_mode, clock_probe::ProbeMode::BckEof | clock_probe::ProbeMode::Reference);
+        #[cfg(feature = "direct-stop-probe")]
+        let release_on_eof = release_on_eof || matches!(probe_mode, clock_probe::ProbeMode::Repeat);
+        #[cfg(feature = "clock-probe")]
+        let bus = if release_on_eof {
             bus.with_eof_source_start()
         } else {
             bus
@@ -783,6 +794,59 @@ fn main() -> ! {
         ))]
         {
             use epdpi_esp::inkplate5v2_bus::INKPLATE5V2_ROW_BYTES;
+            #[cfg(feature = "direct-stop-probe")]
+            if matches!(probe_mode, clock_probe::ProbeMode::Repeat) {
+                let patterns = [0xaa, 0x55, 0x00, 0xff];
+                let rows = patterns.map(|pattern| {
+                    let mut row = [0; INKPLATE5V2_ROW_BYTES];
+                    row[..INKPLATE5V2_ROW_BYTES - 16].fill(pattern);
+                    row
+                });
+                let mut samples = [[0i16; 5]; 32];
+                let mut captured = 0;
+                capture.start();
+                let result = bus.check_board_rows_captured(&rows, |index| {
+                    samples[index] = capture.sample();
+                    captured += 1;
+                    if index + 1 < samples.len() {
+                        capture.restart();
+                    }
+                });
+                capture.stop();
+                let final_snapshot = bus.inspect();
+                watchdog.disable();
+                let mut mismatches = 0;
+                let mut min_sph = i16::MAX;
+                let mut max_sph = i16::MIN;
+                for (index, &[cl, sph, d0, d1, le]) in samples[..captured].iter().enumerate() {
+                    let pattern = patterns[index % patterns.len()];
+                    let expected_d0 = if pattern & 1 != 0 { 320 } else { 0 };
+                    let expected_d1 = if pattern & 2 != 0 { 320 } else { 0 };
+                    let valid = cl == 336 && d0 == expected_d0 && d1 == expected_d1 && le == 1;
+                    if !valid { mismatches += 1; }
+                    min_sph = min_sph.min(sph);
+                    max_sph = max_sph.max(sph);
+                    if index < 4 || !valid {
+                        esp_println::println!(
+                            "Row {index}, pattern={pattern:02X}: CL={cl}; SPH-low={sph}; D0={d0}; D1={d1}; LE={le}"
+                        );
+                    }
+                }
+                esp_println::println!("Repeated rows: {captured}/32; count mismatches={mismatches}; SPH-low min/max={min_sph}/{max_sph}");
+                if let Ok(snapshot) = &final_snapshot { log_snapshot(*snapshot); }
+                match (result, final_snapshot) {
+                    (Ok(()), Ok(snapshot)) if captured == 32 && mismatches == 0
+                        && !snapshot.pgood_pin_high() && !snapshot.clock_enabled() => {
+                        esp_println::println!("PASS: repeated logic-only DMA rows; bias never requested; shutdown verified.");
+                    }
+                    (Err(error), _) => {
+                        esp_println::println!("FAIL: repeated row check: {error:?}");
+                        esp_println::println!("PMIC fault evidence: {:?}", bus.power().pmic_fault_snapshot());
+                    }
+                    _ => esp_println::println!("FAIL: repeat count or shutdown verification."),
+                }
+                halt();
+            }
             let mut row = [0; INKPLATE5V2_ROW_BYTES];
             #[cfg(feature = "clock-probe")]
             {

@@ -228,6 +228,19 @@ pub(crate) fn send<E>(
                 fence(Ordering::SeqCst);
                 if result.is_err() {
                     stop();
+                    return result.map_err(BoardRowStartError::Control);
+                }
+                // EOF releases SPH promptly. With automatic stop enabled,
+                // wait for the remaining samples to drain before latching
+                // or reusing the DMA buffer on the next row.
+                #[cfg(feature = "inkplate-direct-i2s-stop")]
+                {
+                    while regs.state().read().tx_idle().bit_is_clear() {
+                        if started.elapsed() >= Duration::from_millis(25) {
+                            stop();
+                            return Err(BoardRowStartError::Dma(I2sTxError::TimedOut));
+                        }
+                    }
                 }
                 return result.map_err(BoardRowStartError::Control);
             }

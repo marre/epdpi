@@ -686,6 +686,34 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         self.check_board_row_with_latch(data, after_latch)
     }
 
+    /// Exercise 32 logic-only transfers using four repeating row patterns.
+    /// No vertical frame start, OE or bias request is permitted. The callback
+    /// runs after each completed latch, before the next row is prepared.
+    /// The caller must provide a watchdog, as for the one-row diagnostic.
+    #[cfg(feature = "inkplate-direct-i2s-stop")]
+    pub fn check_board_rows_captured(
+        &mut self,
+        data: &[[u8; INKPLATE5V2_ROW_BYTES]; 4],
+        mut after_latch: impl FnMut(usize),
+    ) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
+        if self.faulted {
+            return Err(Inkplate5v2BusError::Faulted);
+        }
+        let result = (|| {
+            self.prepare_logic_row_diagnostic()?;
+            for index in 0..32 {
+                self.transmit_row(|tx| tx.prepare_vendor_row(&data[index % 4]))?;
+                self.latch_row()?;
+                after_latch(index);
+                self.power.verify_logic_ready(true).map_err(Inkplate5v2BusError::Power)?;
+            }
+            Ok(())
+        })();
+        let shutdown = self.shutdown_panel();
+        self.faulted = true;
+        shutdown.and(result)
+    }
+
     #[cfg(feature = "inkplate-row-diagnostic")]
     async fn check_board_row_with_latch(
         &mut self,
@@ -1379,6 +1407,8 @@ mod tests {
         prepared: bool,
         released: bool,
         fail_send: bool,
+        #[cfg(feature = "inkplate-direct-i2s-stop")]
+        fail_after: Option<usize>,
         #[cfg(feature = "inkplate-prepared-start")]
         fail_prime: bool,
         fail_quiesce: bool,
@@ -1421,6 +1451,10 @@ mod tests {
             assert!(self.prepared);
             self.prepared = false;
             if self.fail_send { return Err(BusFault); }
+            #[cfg(feature = "inkplate-direct-i2s-stop")]
+            if self.fail_after == Some(self.transmissions) {
+                return Err(BusFault);
+            }
             self.transmissions += 1;
             if let Some(trace) = &self.trace { trace.borrow_mut().push("dma-sent"); }
             Ok(())
@@ -1677,6 +1711,39 @@ mod tests {
             assert!(i2c.writes.iter().all(|&(address, reg, value)|
                 (address, reg) != (0x20, 2) || value & 0x37 == 0
             ));
+        }
+    }
+
+    #[cfg(feature = "inkplate-direct-i2s-stop")]
+    #[test]
+    fn repeated_logic_rows_reuse_dma_and_shutdown_on_mid_run_failure() {
+        for fail_after in [None, Some(7)] {
+            let mut bus = bus().with_eof_source_start();
+            bus.tx.fail_after = fail_after;
+            let data = [[0; INKPLATE5V2_ROW_BYTES]; 4];
+            let mut captured = 0;
+            let result = bus.check_board_rows_captured(&data, |index| {
+                assert_eq!(index, captured);
+                captured += 1;
+            });
+            assert_eq!(captured, fail_after.unwrap_or(32));
+            assert_eq!(bus.tx.transmissions, captured);
+            if fail_after.is_some() {
+                assert!(matches!(result, Err(Inkplate5v2BusError::Dma(BusFault))));
+            } else {
+                assert!(result.is_ok());
+            }
+            assert!(matches!(bus.check_board_row(&data[0]), Err(Inkplate5v2BusError::Faulted)));
+            let snapshot = bus.inspect().unwrap();
+            assert!(!snapshot.clock_enabled() && !snapshot.pgood_pin_high());
+            let (tx, power, pins) = bus.release();
+            assert!(tx.released && pins.le.released && pins.ckv.released && pins.sph.released);
+            let (i2c, _) = power.release();
+            assert_eq!(i2c.pmic_enable, 0);
+            let enable_writes: Vec<_> = i2c.writes.iter()
+                .filter_map(|&(address, reg, value)| ((address, reg) == (0x48, 1)).then_some(value))
+                .collect();
+            assert_eq!(enable_writes, [0x20, 0]);
         }
     }
 

@@ -91,6 +91,8 @@ jobs:
       - name: Build unpatched fast direct I2S probe
         working-directory: firmware/inkplate5v2-bringup
         run: bash build-prepared-row-check.sh direct-fast-probe
+      - name: Test repeated logic-only rows and failure cleanup
+        run: cargo +stable test -p epdpi-esp --features inkplate-direct-i2s-stop
       - name: Build unpatched automatic-stop I2S probe
         working-directory: firmware/inkplate5v2-bringup
         run: bash build-prepared-row-check.sh direct-stop-probe

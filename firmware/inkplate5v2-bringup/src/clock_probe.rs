@@ -12,6 +12,8 @@ pub(super) enum ProbeMode {
     Bck,
     BckEof,
     Reference,
+    #[cfg(feature = "direct-stop-probe")]
+    Repeat,
 }
 
 pub(super) struct Capture([Unit<'static>; 5]);
@@ -57,6 +59,20 @@ impl Capture {
             }
             w
         });
+    }
+
+    #[cfg(feature = "direct-stop-probe")]
+    pub(super) fn sample(&self) -> [i16; 5] {
+        self.stop();
+        self.0.each_ref().map(|unit| unit.counter.get())
+    }
+
+    #[cfg(feature = "direct-stop-probe")]
+    pub(super) fn restart(&self) {
+        for unit in &self.0 {
+            unit.clear();
+        }
+        self.start();
     }
 
     pub(super) fn report(&self, mode: ProbeMode) {

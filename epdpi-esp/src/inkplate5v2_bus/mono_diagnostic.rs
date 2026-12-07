@@ -313,7 +313,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         if self.faulted {
             return Err(Inkplate5v2BusError::Faulted);
         }
-        self.direct_clear_uninstrumented = !profile;
+        self.diagnostic_uninstrumented = !profile;
         self.release_sph_on_eof = true;
         self.mono_row_timing = MonoRowTiming::default();
         let result = self.prepare_logic_row_diagnostic().and_then(|()| {
@@ -371,7 +371,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                 shutdown: Err(Inkplate5v2BusError::Faulted),
             };
         }
-        self.direct_clear_uninstrumented = true;
+        self.diagnostic_uninstrumented = true;
         self.release_sph_on_eof = true;
         self.mono_row_timing = MonoRowTiming::default();
         let scan = self.prepare_powered_refresh().and_then(|()| {
@@ -423,6 +423,16 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         };
         self.faulted = true;
         MonoRefreshCheck { scan, shutdown }
+    }
+
+    /// Compare the same fixed bands on the patched HAL sender, with
+    /// the row timing instrumentation disabled just as in the direct
+    /// sender. Uses the caller-selected WS or BCK/EOF board route and
+    /// the established one-shot power sequence and deadline.
+    #[cfg(feature = "inkplate-mono-refresh")]
+    pub fn check_hal_bands(&mut self, grayscale: bool) -> MonoRefreshCheck<I2C::Error, P::Error, TX::Error> {
+        self.diagnostic_uninstrumented = true;
+        self.check_mono_pattern(if grayscale { MonoPattern::ShadeBands } else { MonoPattern::MonoBands })
     }
 
     #[cfg(feature = "inkplate-mono-refresh")]

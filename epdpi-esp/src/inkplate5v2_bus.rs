@@ -443,8 +443,8 @@ pub struct Inkplate5v2Bus<TX, I2C, DELAY, P> {
     mono_row_timing: MonoRowTiming,
     #[cfg(feature = "inkplate-mono-dry")]
     mono_row_stamps: [u64; 5],
-    #[cfg(feature = "inkplate-direct-clear-dry")]
-    direct_clear_uninstrumented: bool,
+    #[cfg(feature = "inkplate-mono-dry")]
+    diagnostic_uninstrumented: bool,
 }
 
 impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
@@ -478,8 +478,8 @@ impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
             mono_row_timing: MonoRowTiming::default(),
             #[cfg(feature = "inkplate-mono-dry")]
             mono_row_stamps: [0; 5],
-            #[cfg(feature = "inkplate-direct-clear-dry")]
-            direct_clear_uninstrumented: false,
+            #[cfg(feature = "inkplate-mono-dry")]
+            diagnostic_uninstrumented: false,
         }
     }
 
@@ -510,8 +510,7 @@ impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
 
     #[cfg(feature = "inkplate-mono-dry")]
     fn profile_diagnostic_rows(&self) -> bool {
-        #[cfg(feature = "inkplate-direct-clear-dry")]
-        if self.direct_clear_uninstrumented { return false; }
+        if self.diagnostic_uninstrumented { return false; }
         #[cfg(feature = "inkplate-full-refresh")]
         { self.scan_deadline_us.is_none() }
         #[cfg(not(feature = "inkplate-full-refresh"))]
@@ -1453,7 +1452,7 @@ mod tests {
         preparations: usize,
         #[cfg(feature = "inkplate-mono-dry")]
         packed_rows: usize,
-        #[cfg(feature = "inkplate-direct-image-powered")]
+        #[cfg(any(feature = "inkplate-direct-image-powered", feature = "inkplate-mono-refresh"))]
         frame_samples: Vec<[u8; INKPLATE5V2_ROW_BYTES]>,
         prepared: bool,
         released: bool,
@@ -1493,7 +1492,7 @@ mod tests {
         }
         #[cfg(feature = "inkplate-mono-dry")]
         fn stage_packed_row(&mut self, _row: &PackedMonoRow) -> Result<(), Self::Error> {
-            #[cfg(feature = "inkplate-direct-image-powered")]
+            #[cfg(any(feature = "inkplate-direct-image-powered", feature = "inkplate-mono-refresh"))]
             if self.transmissions.is_multiple_of(INKPLATE5V2_ROWS) {
                 self.frame_samples.push(*_row.as_bytes());
             }
@@ -2136,6 +2135,52 @@ mod tests {
         let (_, power, _) = bus.release();
         let (i2c, _) = power.release();
         assert_eq!(i2c.pmic_enable, 0);
+    }
+
+    #[cfg(feature = "inkplate-mono-refresh")]
+    #[test]
+    fn patched_hal_bands_use_same_waveform_and_shutdown_without_profiling() {
+        use epdpi::{Ed052tc4, EpdPanel};
+        for grayscale in [false, true] {
+            let mut bus = bus();
+            let check = bus.check_hal_bands(grayscale);
+            check.shutdown.unwrap();
+            let timing = check.scan.unwrap();
+            let frames = if grayscale { 58 } else { 53 };
+            assert_eq!(timing.passes, frames);
+            assert_eq!(timing.row_timing.rows, 0);
+            assert_eq!(bus.tx.transmissions, frames * INKPLATE5V2_ROWS);
+            assert_eq!(bus.tx.frame_samples.len(), frames);
+            let mut frame = 0;
+            for &(code, repeat) in Ed052tc4::CLEAR_SEQUENCE {
+                for _ in 0..repeat {
+                    assert_eq!(&bus.tx.frame_samples[frame][..320], &[code as u8 * 0x55; 320]);
+                    frame += 1;
+                }
+            }
+            assert_eq!(frame, 48);
+            if grayscale {
+                for phase in 0..9 {
+                    for (band, bytes) in bus.tx.frame_samples[48 + phase][..320].chunks_exact(40).enumerate() {
+                        assert_eq!(bytes, &[Ed052tc4::WAVEFORM_LUT[(7 - band) * 2 * 9 + phase] * 0x55; 40]);
+                    }
+                }
+                assert_eq!(&bus.tx.frame_samples[57][..320], &[0xff; 320]);
+            } else {
+                for (frame, white) in [(48, 0xff), (49, 0xff), (50, 0xff), (51, 0xaa)] {
+                    for (band, bytes) in bus.tx.frame_samples[frame][..320].chunks_exact(40).enumerate() {
+                        assert_eq!(bytes, &[if band % 2 == 0 { white } else { 0x55 }; 40]);
+                    }
+                }
+                assert_eq!(&bus.tx.frame_samples[52][..320], &[0; 320]);
+            }
+            assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
+            assert!(bus.tx.released);
+            assert!(matches!(bus.check_hal_bands(grayscale).scan, Err(Inkplate5v2BusError::Faulted)));
+            let (_, power, _) = bus.release();
+            let (i2c, _) = power.release();
+            assert_eq!(i2c.pmic_enable, 0);
+        }
     }
 
     #[cfg(feature = "inkplate-mono-refresh")]

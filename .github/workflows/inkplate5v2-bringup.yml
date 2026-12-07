@@ -132,6 +132,11 @@ jobs:
       - name: Build the epdpi Christmas framebuffer example
         working-directory: firmware/inkplate5v2-bringup
         run: bash build-prepared-row-check.sh library-refresh
+      - name: Test combined HAL comparison features
+        run: cargo +stable test -p epdpi-esp --features inkplate-mono-refresh,inkplate-full-refresh
+      - name: Build patched HAL band comparison
+        working-directory: firmware/inkplate5v2-bringup
+        run: bash build-prepared-row-check.sh comparison-refresh
       - name: Check ordinary read-only image still builds
         working-directory: firmware/inkplate5v2-diagnostic
         run: cargo build --release --target xtensa-esp32-none-elf -Zbuild-std=core,alloc

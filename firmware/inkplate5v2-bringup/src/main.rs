@@ -64,6 +64,7 @@ esp_bootloader_esp_idf::esp_app_desc!();
 #[derive(Clone, Copy)]
 enum ComparisonChoice {
     Direct(MonoPattern),
+    HalBands { grayscale: bool, eof: bool },
     Library(LibraryUpdate),
 }
 
@@ -438,6 +439,10 @@ fn main() -> ! {
                     "ARM LIGHT SHADES",
                     ComparisonChoice::Library(LibraryUpdate::Image(ExampleImage::LightShades)),
                 ),
+                ("ARM HAL MONO BANDS", ComparisonChoice::HalBands { grayscale: false, eof: false }),
+                ("ARM HAL GRAY BANDS", ComparisonChoice::HalBands { grayscale: true, eof: false }),
+                ("ARM HAL EOF MONO BANDS", ComparisonChoice::HalBands { grayscale: false, eof: true }),
+                ("ARM HAL EOF GRAY BANDS", ComparisonChoice::HalBands { grayscale: true, eof: true }),
                 ("ARM LIBRARY CLEAR", ComparisonChoice::Library(LibraryUpdate::Clear)),
                 ("ARM BCK CLEAR", ComparisonChoice::Library(LibraryUpdate::BckClear)),
                 ("ARM EOF CLEAR", ComparisonChoice::Library(LibraryUpdate::EofClear)),
@@ -629,7 +634,7 @@ fn main() -> ! {
             _ => tx.with_clock_probe_inputs().with_vendor_bck(),
         };
         #[cfg(feature = "comparison-refresh")]
-        let tx = if matches!(choice, ComparisonChoice::Library(LibraryUpdate::BckClear | LibraryUpdate::EofClear)) {
+        let tx = if matches!(choice, ComparisonChoice::Library(LibraryUpdate::BckClear | LibraryUpdate::EofClear) | ComparisonChoice::HalBands { eof: true, .. }) {
             tx.with_vendor_bck()
         } else {
             tx
@@ -646,7 +651,7 @@ fn main() -> ! {
             bus
         };
         #[cfg(feature = "comparison-refresh")]
-        let bus = if matches!(choice, ComparisonChoice::Library(LibraryUpdate::EofClear)) {
+        let bus = if matches!(choice, ComparisonChoice::Library(LibraryUpdate::EofClear) | ComparisonChoice::HalBands { eof: true, .. }) {
             bus.with_eof_source_start()
         } else {
             bus
@@ -709,9 +714,21 @@ fn main() -> ! {
                 }
                 halt();
             }
-            ComparisonChoice::Direct(pattern) => {
-                esp_println::println!("Starting armed direct refresh: {pattern:?}.");
-                let check = bus.check_mono_pattern(pattern);
+            ComparisonChoice::Direct(_) | ComparisonChoice::HalBands { .. } => {
+                let (check, expected_passes) = match choice {
+                    ComparisonChoice::Direct(pattern) => {
+                        esp_println::println!("Starting armed patched-HAL diagnostic: {pattern:?}.");
+                        (bus.check_mono_pattern(pattern), if pattern.is_grayscale() { 58 } else { 53 })
+                    }
+                    ComparisonChoice::HalBands { grayscale, eof } => {
+                        esp_println::println!("Starting armed patched-HAL bands: grayscale={grayscale}; BCK/EOF={eof}.");
+                        (bus.check_hal_bands(grayscale), if grayscale { 58 } else { 53 })
+                    }
+                    ComparisonChoice::Library(_) => {
+                        watchdog.disable();
+                        halt();
+                    }
+                };
                 let final_snapshot = bus.inspect();
                 watchdog.disable();
                 match final_snapshot.as_ref() {
@@ -727,10 +744,14 @@ fn main() -> ! {
                     halt();
                 }
                 match (check.scan, final_snapshot) {
-                    (Ok(timing), Ok(snapshot)) if !snapshot.pgood_pin_high() && !snapshot.clock_enabled() => {
+                    (Ok(timing), Ok(snapshot)) if !snapshot.pgood_pin_high() && !snapshot.clock_enabled()
+                        && bus.power().pmic_fault_snapshot().awake_off_verified && timing.passes == expected_passes => {
+                        if timing.gray_phase_us.iter().any(|&us| us != 0) {
+                            esp_println::println!("Grayscale phase durations (us): {:?}", timing.gray_phase_us);
+                        }
                         esp_println::println!(
-                            "PASS: direct {pattern:?}; {} passes; scan={} us; shutdown verified.",
-                            timing.passes, timing.scan_us,
+                            "PASS: {} patched-HAL passes; min/max={} / {} us; scan={} us; row timing samples={}; awake PMIC off and shutdown verified.",
+                            timing.passes, timing.min_pass_us, timing.max_pass_us, timing.scan_us, timing.row_timing.rows,
                         );
                     }
                     (Err(error), _) => {

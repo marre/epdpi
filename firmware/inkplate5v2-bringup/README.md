@@ -363,6 +363,42 @@ rail voltages. Stop on any failure or uncertain shutdown. Record both
 visual results and logs. A fresh reboot and explicit arming are required
 for each test; no automatic repeat.
 
+Hardware run 625fa9f: mono bands completed 53 passes, min/max
+27,641/27,903 us, scan 1,779,267 us, but showed only faint gray bands.
+Paced grayscale completed 58 passes, drawing phases 61,223–61,273 us,
+scan 2,249,565 us, but showed only faint gray in the middle. Both
+verified awake-off shutdown. The optical defect persists independently
+of the grayscale LUT and total frame duration. Do not further tune
+delays or speed until a transport control is established.
+
+### Patched-HAL transport control
+
+The existing `comparison-refresh` build now offers the exact same
+prepacked mono and eight-shade bands as the direct sender, but using
+the older patched HAL. No per-row timing instrumentation, no added
+pacing, no LUT, PMIC, or row-latch changes. The 240 MHz CPU setting,
+four-second scan deadline and eight-second diagnostic watchdog are
+retained. Host tests check the first DMA-bound row of each frame.
+
+After CI and review pass, build and flash:
+
+```sh
+bash build-prepared-row-check.sh comparison-refresh
+espflash flash --monitor target/inkplate5v2-image-comparison.elf
+```
+
+First run `ARM HAL MONO BANDS` (53 frames, standard HAL WS route).
+After successful shutdown, reboot and run `ARM HAL GRAY BANDS` (58
+frames, standard HAL WS route). Report appearance and full logs.
+The optional `ARM HAL EOF MONO BANDS` and `ARM HAL EOF GRAY BANDS`
+use the HAL BCK route and release SPH at DMA EOF; use those only
+if the baseline comparison justifies it. These controls distinguish
+the older sender configuration from the new sender, not one register
+setting in isolation. If both transports fail, first re-establish
+the known-working Soldered optical reference on this board before
+further powered experiments. Stop on any failure or uncertain
+shutdown. No changes to the previously tested direct sender.
+
 ### One-row GPIO pulse probe
 
 Build with `bash build-prepared-row-check.sh clock-probe` and flash

@@ -124,7 +124,18 @@ D0-high=0, D1-high=319, LE=1; shutdown verified. The register dump
 showed CONF1=0x09 and LC_CONF=0xB00, rather than the vendor's 0x08
 and 0xA00. The PAC write default introduced TX_PCM_CONF and
 OUT_EOF_MODE bits. The follow-up explicitly starts these writes from
-zero. Check both readbacks and the pad counts before further changes.
+zero. The second hardware run (723d579) confirmed CONF1=0x08 and
+LC_CONF=0xA00, but measured CL=1444, SPH-low=905, D0-high=0,
+D1-high=320 and LE=1. Shutdown was verified again. Matching these
+registers is not sufficient to match the vendor's clock window.
+
+The next diagnostic reports cumulative PCNT counts at five row stages:
+before DMA start, before TX start, first observed EOF, after the SPH
+callback and after stopping the DMA link. The existing final count is
+still sampled after the latch. This distinguishes setup clocks, the
+TX/EOF interval and software overhead after EOF. The consecutive
+counter reads perturb timing slightly; use the stage counts as a
+diagnostic rather than a cycle-exact waveform.
 
 Compare the results with the vendor probe using the same measurement
 window. Register readback and pad counts are necessary but do not prove

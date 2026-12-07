@@ -810,6 +810,14 @@ fn main() -> ! {
             #[cfg(feature = "clock-probe")]
             {
                 capture.report(probe_mode);
+                #[cfg(feature = "direct-clock-probe")]
+                if result.is_ok() {
+                    for (label, (cl, sph_low)) in [
+                        "before DMA", "before TX", "EOF observed", "after SPH high", "after DMA stop",
+                    ].into_iter().zip(epdpi_esp::i2s_parallel::direct_probe_counts()) {
+                        esp_println::println!("I2S stage {label}: CL={cl}; SPH-low={sph_low}");
+                    }
+                }
                 if let Some(registers) = register_snapshot {
                     for (name, value) in [
                         "CONF", "CONF2", "SAMPLE_RATE_CONF", "CLKM_CONF", "FIFO_CONF",

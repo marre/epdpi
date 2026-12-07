@@ -133,3 +133,12 @@ pub(crate) mod reference_row;
 
 #[cfg(all(feature = "inkplate-direct-i2s", any(feature = "inkplate-bias-diagnostic", feature = "inkplate-mono-dry")))]
 compile_error!("inkplate-direct-i2s is restricted to the one-row logic-only probe");
+
+/// Logic-only PCNT snapshots for the completed direct row: before DMA,
+/// before TX, first observed EOF, after the SPH callback, after DMA stop.
+/// Each pair is cumulative (CL rising edges, CL rising edges with SPH low).
+/// Sampling uses consecutive register reads and adds some timing overhead.
+#[cfg(all(feature = "esp32", feature = "inkplate-direct-i2s"))]
+pub fn direct_probe_counts() -> [(u16, u16); 5] {
+    reference_row::read_probe_counts()
+}

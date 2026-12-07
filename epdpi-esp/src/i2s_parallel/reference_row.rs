@@ -11,6 +11,30 @@ use esp_hal::{
     time::{Duration, Instant},
 };
 
+// Only the one-row diagnostic has exclusive ownership of the PCNT units.
+// Read the counters without printing, pausing, or clearing them mid-row.
+#[cfg(feature = "inkplate-direct-i2s")]
+use core::sync::atomic::AtomicU32;
+#[cfg(feature = "inkplate-direct-i2s")]
+static PROBE_COUNTS: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
+
+#[cfg(feature = "inkplate-direct-i2s")]
+#[inline(always)]
+fn probe_counts() -> u32 {
+    let regs = esp_hal::peripherals::PCNT::regs();
+    let cl = regs.u_cnt(0).read().bits() & 0xffff;
+    let sph_low = regs.u_cnt(1).read().bits() & 0xffff;
+    cl | (sph_low << 16)
+}
+
+#[cfg(feature = "inkplate-direct-i2s")]
+pub(super) fn read_probe_counts() -> [(u16, u16); 5] {
+    PROBE_COUNTS.each_ref().map(|sample| {
+        let value = sample.load(Ordering::Relaxed);
+        (value as u16, (value >> 16) as u16)
+    })
+}
+
 use super::I2sTxError;
 use crate::inkplate5v2_bus::BoardRowStartError;
 
@@ -146,11 +170,15 @@ pub(crate) fn send<E>(
     regs.out_link().modify(|_, w| unsafe { w.outlink_addr().bits(descriptor & 0x000f_ffff) });
     let started = Instant::now();
     fence(Ordering::SeqCst);
+    #[cfg(feature = "inkplate-direct-i2s")]
+    let before_dma = probe_counts();
     regs.out_link().modify(|_, w| w.outlink_start().set_bit());
     if let Err(error) = before_start() {
         stop();
         return Err(BoardRowStartError::Control(error));
     }
+    #[cfg(feature = "inkplate-direct-i2s")]
+    let before_tx = probe_counts();
     regs.conf().modify(|_, w| w.tx_start().set_bit());
 
     // Read the hardware status in short bursts to keep the timer read
@@ -163,11 +191,24 @@ pub(crate) fn send<E>(
                 return Err(BoardRowStartError::Dma(I2sTxError::Dma(DmaError::DescriptorError)));
             }
             if status.out_total_eof().bit_is_set() {
+                #[cfg(feature = "inkplate-direct-i2s")]
+                let at_eof = probe_counts();
                 let result = on_eof();
+                #[cfg(feature = "inkplate-direct-i2s")]
+                let after_sph = probe_counts();
                 let pending = regs.int_raw().read().bits();
                 regs.int_clr().write(|w| unsafe { w.bits(pending) });
                 regs.out_link().modify(|_, w| w.outlink_stop().set_bit());
                 regs.out_link().modify(|_, w| w.outlink_start().clear_bit());
+                #[cfg(feature = "inkplate-direct-i2s")]
+                {
+                    let after_dma = probe_counts();
+                    for (slot, sample) in PROBE_COUNTS.iter().zip([
+                        before_dma, before_tx, at_eof, after_sph, after_dma,
+                    ]) {
+                        slot.store(sample, Ordering::Relaxed);
+                    }
+                }
                 // EOF means the DMA has finished reading the row. The
                 // I2S shift register can still hold samples for the latch.
                 fence(Ordering::SeqCst);

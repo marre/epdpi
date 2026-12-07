@@ -238,6 +238,8 @@ fn main() -> ! {
             "EPDPI FRAMEBUFFER CHRISTMAS EXAMPLE"
         } else if cfg!(feature = "mono-first-refresh") {
             "EXPERIMENTAL ONE-SHOT PANEL REFRESH"
+        } else if cfg!(feature = "direct-clear-powered") {
+            "EXPERIMENTAL ONE-SHOT DIRECT I2S POWERED CLEAR; 49 PASSES"
         } else if cfg!(feature = "direct-clear-dry") {
             "DIRECT I2S CLEAR DRY RUN, 49 PASSES; LOGIC SUPPLY ONLY; OE OFF"
         } else if cfg!(feature = "mono-dry-check") {
@@ -505,6 +507,8 @@ fn main() -> ! {
             let timeout = {
                 let (command, timeout) = if cfg!(feature = "library-refresh") {
                     ("ARM LIBRARY CHRISTMAS", Duration::from_secs(10))
+                } else if cfg!(feature = "direct-clear-powered") {
+                    ("ARM DIRECT CLEAR POWERED", Duration::from_secs(8))
                 } else if cfg!(feature = "direct-clear-dry") {
                     ("ARM DIRECT CLEAR DRY", Duration::from_secs(10))
                 } else if cfg!(feature = "mono-dry-check") {
@@ -518,6 +522,8 @@ fn main() -> ! {
                 }
                 if cfg!(feature = "library-refresh") {
                     esp_println::println!("Starting armed EpdDisplay refresh.");
+                } else if cfg!(feature = "direct-clear-powered") {
+                    esp_println::println!("Starting explicitly armed one-shot powered direct clear.");
                 } else {
                     esp_println::println!("Starting logic-only scan diagnostic.");
                 }
@@ -737,7 +743,12 @@ fn main() -> ! {
                 let check = bus.check_mono_pattern(pattern);
                 (check.scan, check.shutdown)
             };
-            #[cfg(feature = "direct-clear-dry")]
+            #[cfg(feature = "direct-clear-powered")]
+            let (result, shutdown) = {
+                let check = bus.check_direct_clear_powered();
+                (check.scan, check.shutdown)
+            };
+            #[cfg(all(feature = "direct-clear-dry", not(feature = "direct-clear-powered")))]
             let result = bus.check_direct_clear_dry();
             #[cfg(not(any(feature = "mono-first-refresh", feature = "direct-clear-dry")))]
             let result = bus.check_mono_dry();
@@ -747,7 +758,7 @@ fn main() -> ! {
                 Ok(snapshot) => log_snapshot(*snapshot),
                 Err(error) => esp_println::println!("Final PCAL readback failed: {error:?}"),
             }
-            #[cfg(feature = "mono-first-refresh")]
+            #[cfg(any(feature = "mono-first-refresh", feature = "direct-clear-powered"))]
             if let Err(error) = shutdown {
                 esp_println::println!("FAIL: shutdown unverified: {error:?}");
                 if let Err(scan_error) = result {
@@ -756,8 +767,11 @@ fn main() -> ! {
                 esp_println::println!("PMIC fault evidence: {:?}", bus.power().pmic_fault_snapshot());
                 halt();
             }
+            let awake_off_verified = !cfg!(feature = "direct-clear-powered")
+                || bus.power().pmic_fault_snapshot().awake_off_verified;
             match (result, final_snapshot) {
-                (Ok(timing), Ok(snapshot)) if !snapshot.pgood_pin_high() && !snapshot.clock_enabled() => {
+                (Ok(timing), Ok(snapshot)) if !snapshot.pgood_pin_high() && !snapshot.clock_enabled()
+                    && awake_off_verified && (!cfg!(feature = "direct-clear-powered") || timing.passes == 49) => {
                     let row = &timing.row_timing;
                     if cfg!(feature = "direct-clear-dry") {
                         esp_println::println!("Row timing: {} samples (instrumentation disabled).", row.rows);
@@ -783,7 +797,9 @@ fn main() -> ! {
                         };
                         (kind, "shutdown verified")
                     };
-                    #[cfg(not(feature = "mono-first-refresh"))]
+                    #[cfg(feature = "direct-clear-powered")]
+                    let (kind, status) = ("direct clear powered", "awake PMIC off and shutdown verified");
+                    #[cfg(not(any(feature = "mono-first-refresh", feature = "direct-clear-powered")))]
                     let (kind, status) = (if cfg!(feature = "direct-clear-dry") { "direct clear dry" } else { "monochrome dry" }, "bias never requested; shutdown verified");
                     esp_println::println!(
                         "PASS: {} {kind} passes; min/max={} / {} us; scan={} us; {status}.",

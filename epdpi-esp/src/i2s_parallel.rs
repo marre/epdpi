@@ -132,10 +132,12 @@ pub use hardware::{Esp32I2sTx, I2sTxError};
 pub(crate) mod reference_row;
 
 #[cfg(all(feature = "inkplate-direct-i2s", any(
-    feature = "inkplate-bias-diagnostic",
+    feature = "inkplate-full-refresh",
+    feature = "inkplate-mono-refresh",
+    all(feature = "inkplate-bias-diagnostic", not(feature = "inkplate-direct-clear-powered")),
     all(feature = "inkplate-mono-dry", not(feature = "inkplate-direct-clear-dry")),
 )))]
-compile_error!("inkplate-direct-i2s is restricted to explicitly gated logic-only diagnostics");
+compile_error!("Direct Inkplate I2S permits only logic diagnostics and the explicit one-shot powered clear");
 
 /// Logic-only PCNT snapshots for the completed direct row: before DMA,
 /// before TX, first observed EOF, after the SPH callback, after DMA stop.

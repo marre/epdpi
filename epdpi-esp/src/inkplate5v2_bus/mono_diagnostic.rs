@@ -244,7 +244,7 @@ type ScanResult<I, P, T> = Result<MonoDryTiming, Inkplate5v2BusError<I, P, T>>;
 
 /// Report the scan and shutdown separately so a scan failure cannot hide
 /// an unverified shutdown.
-#[cfg(feature = "inkplate-mono-refresh")]
+#[cfg(any(feature = "inkplate-mono-refresh", feature = "inkplate-direct-clear-powered"))]
 pub struct MonoRefreshCheck<I, P, T> {
     /// Completed scan timing or the first preparation/scan failure.
     pub scan: ScanResult<I, P, T>,
@@ -255,7 +255,7 @@ pub struct MonoRefreshCheck<I, P, T> {
 // The logic-only 240 MHz run took 2.28 seconds. Bound an experimental
 // energized run with margin for power checks. This is a diagnostic
 // deadline, not a panel waveform specification.
-#[cfg(feature = "inkplate-mono-refresh")]
+#[cfg(any(feature = "inkplate-mono-refresh", feature = "inkplate-direct-clear-powered"))]
 const POWERED_SCAN_BUDGET_US: u64 = 4_000_000;
 
 impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
@@ -281,7 +281,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         if self.faulted {
             return Err(Inkplate5v2BusError::Faulted);
         }
-        self.logic_clear_dry = true;
+        self.direct_clear_uninstrumented = true;
         self.release_sph_on_eof = true;
         self.mono_row_timing = MonoRowTiming::default();
         let result = self.prepare_logic_row_diagnostic().and_then(|()| {
@@ -290,6 +290,32 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         let shutdown = self.shutdown_panel();
         self.faulted = true;
         shutdown.and(result)
+    }
+
+    /// One explicitly armed clear using the hardware-tested direct sender.
+    /// No arbitrary image or powered bus is exposed. A watchdog must be
+    /// active; both the scan and the verified shutdown are reported.
+    #[cfg(feature = "inkplate-direct-clear-powered")]
+    pub fn check_direct_clear_powered(&mut self) -> MonoRefreshCheck<I2C::Error, P::Error, TX::Error> {
+        if self.faulted {
+            return MonoRefreshCheck {
+                scan: Err(Inkplate5v2BusError::Faulted),
+                shutdown: Err(Inkplate5v2BusError::Faulted),
+            };
+        }
+        self.direct_clear_uninstrumented = true;
+        self.release_sph_on_eof = true;
+        self.mono_row_timing = MonoRowTiming::default();
+        let scan = self.prepare_powered_refresh().and_then(|()| {
+            self.scan_passes(true, MonoPattern::Checkerboard, clear_passes())
+        });
+        let shutdown = if self.power.state() == super::PowerState::Uninitialized {
+            Ok(())
+        } else {
+            self.shutdown_inner(false, true)
+        };
+        self.faulted = true;
+        MonoRefreshCheck { scan, shutdown }
     }
 
     fn run_mono_dry(&mut self) -> ScanResult<I2C::Error, P::Error, TX::Error> {
@@ -378,7 +404,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                 self.start_frame_inner()?;
                 let mut image_row = PackedMonoRow([0; INKPLATE5V2_ROW_BYTES]);
                 for y in 0..INKPLATE5V2_ROWS {
-                    #[cfg(feature = "inkplate-mono-refresh")]
+                    #[cfg(any(feature = "inkplate-mono-refresh", feature = "inkplate-direct-clear-powered"))]
                     if powered && self.power.now_us().saturating_sub(started) >= POWERED_SCAN_BUDGET_US {
                         return Err(Inkplate5v2BusError::ScanTimedOut);
                     }

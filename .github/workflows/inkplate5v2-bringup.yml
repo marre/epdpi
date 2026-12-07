@@ -101,6 +101,11 @@ jobs:
       - name: Build unpatched direct clear dry diagnostic
         working-directory: firmware/inkplate5v2-bringup
         run: bash build-prepared-row-check.sh direct-clear-dry
+      - name: Test explicit one-shot powered direct clear with simulated hardware
+        run: cargo +stable test -p epdpi-esp --features inkplate-direct-clear-powered
+      - name: Build unpatched one-shot powered direct clear
+        working-directory: firmware/inkplate5v2-bringup
+        run: bash build-prepared-row-check.sh direct-clear-powered
       - name: Test full monochrome dry waveform and shutdown
         run: cargo +stable test -p epdpi-esp --features inkplate-mono-dry
       - name: Build opt-in monochrome dry diagnostic

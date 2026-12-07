@@ -50,7 +50,7 @@ pub const INKPLATE5V2_ROWS: usize = 720;
 mod mono_diagnostic;
 #[cfg(feature = "inkplate-mono-dry")]
 pub use mono_diagnostic::{MonoDryTiming, MonoPattern, MonoRowTiming, PackedMonoRow, PhaseTiming};
-#[cfg(feature = "inkplate-mono-refresh")]
+#[cfg(any(feature = "inkplate-mono-refresh", feature = "inkplate-direct-clear-powered"))]
 pub use mono_diagnostic::MonoRefreshCheck;
 #[cfg(feature = "inkplate-mono-dry")]
 use mono_diagnostic::profile_now_us;
@@ -166,11 +166,15 @@ impl Inkplate5v2Tx {
         Self {
             tx: crate::i2s_parallel::Esp32I2sTx::new(parallel, buffer),
             pins,
-            clock_signal: esp_hal::gpio::OutputSignal::I2S1O_WS,
+            clock_signal: if cfg!(feature = "inkplate-direct-clear-powered") {
+                esp_hal::gpio::OutputSignal::I2S1O_BCK
+            } else {
+                esp_hal::gpio::OutputSignal::I2S1O_WS
+            },
             #[cfg(feature = "inkplate-clock-probe")]
             probe_inputs: false,
             #[cfg(feature = "inkplate-clock-probe")]
-            reference_row: false,
+            reference_row: cfg!(feature = "inkplate-direct-clear-powered"),
             armed: false,
         }
     }
@@ -377,7 +381,7 @@ pub enum Inkplate5v2BusError<I2C, GPIO, DMA> {
     #[cfg(feature = "inkplate-full-refresh")]
     AlreadyPowered,
     /// The diagnostic or full refresh exceeded its time budget.
-    #[cfg(any(feature = "inkplate-mono-refresh", feature = "inkplate-full-refresh"))]
+    #[cfg(any(feature = "inkplate-mono-refresh", feature = "inkplate-full-refresh", feature = "inkplate-direct-clear-powered"))]
     ScanTimedOut,
     /// Physical driver enable is locked pending hardware validation.
     HardwareNotValidated,
@@ -440,7 +444,7 @@ pub struct Inkplate5v2Bus<TX, I2C, DELAY, P> {
     #[cfg(feature = "inkplate-mono-dry")]
     mono_row_stamps: [u64; 5],
     #[cfg(feature = "inkplate-direct-clear-dry")]
-    logic_clear_dry: bool,
+    direct_clear_uninstrumented: bool,
 }
 
 impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
@@ -475,7 +479,7 @@ impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
             #[cfg(feature = "inkplate-mono-dry")]
             mono_row_stamps: [0; 5],
             #[cfg(feature = "inkplate-direct-clear-dry")]
-            logic_clear_dry: false,
+            direct_clear_uninstrumented: false,
         }
     }
 
@@ -507,7 +511,7 @@ impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
     #[cfg(feature = "inkplate-mono-dry")]
     fn profile_diagnostic_rows(&self) -> bool {
         #[cfg(feature = "inkplate-direct-clear-dry")]
-        if self.logic_clear_dry { return false; }
+        if self.direct_clear_uninstrumented { return false; }
         #[cfg(feature = "inkplate-full-refresh")]
         { self.scan_deadline_us.is_none() }
         #[cfg(not(feature = "inkplate-full-refresh"))]
@@ -798,7 +802,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         self.pins.sph.set_high().map_err(Inkplate5v2BusError::Gpio)
     }
 
-    #[cfg(any(feature = "inkplate-mono-refresh", feature = "inkplate-full-refresh"))]
+    #[cfg(any(feature = "inkplate-mono-refresh", feature = "inkplate-full-refresh", feature = "inkplate-direct-clear-powered"))]
     async fn prepare_powered_refresh(&mut self) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
         self.prepare_logic_row_diagnostic().await?;
         self.power.prepare_bias_power_good().await.map_err(Inkplate5v2BusError::Power)?;
@@ -1904,6 +1908,62 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(feature = "inkplate-direct-clear-powered")]
+    #[test]
+    fn direct_powered_clear_is_one_shot_and_shuts_down_even_on_dma_failure() {
+        for fail_after in [None, Some(0), Some(720), Some(35_279)] {
+            let mut i2c = FakeI2c::fresh();
+            i2c.pgood_requires_pullup = true;
+            i2c.pgood_releases_in_sleep = true;
+            let mut bus = bus_with_i2c(i2c);
+            assert!(matches!(bus.set_power(true), Err(Inkplate5v2BusError::HardwareNotValidated)));
+            bus.tx.fail_after = fail_after;
+            let check = bus.check_direct_clear_powered();
+            check.shutdown.unwrap();
+            assert_eq!(bus.tx.transmissions, fail_after.unwrap_or(49 * INKPLATE5V2_ROWS));
+            if fail_after.is_some() {
+                assert!(matches!(check.scan, Err(Inkplate5v2BusError::Dma(BusFault))));
+            } else {
+                let timing = check.scan.unwrap();
+                assert_eq!(timing.passes, 49);
+                assert_eq!(timing.row_timing.rows, 0);
+            }
+            assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
+            assert!(matches!(bus.check_direct_clear_powered().scan, Err(Inkplate5v2BusError::Faulted)));
+            let snapshot = bus.inspect().unwrap();
+            assert!(!snapshot.clock_enabled() && !snapshot.pgood_pin_high());
+            let (tx, power, pins) = bus.release();
+            assert!(tx.released && pins.ckv.released && pins.sph.released && pins.le.released);
+            let (i2c, _) = power.release();
+            assert!(i2c.writes.iter().any(|&(address, reg, value)|
+                (address, reg) == (0x20, 2) && value & 0x31 == 0x31
+            ));
+            assert_eq!(i2c.pmic_enable, 0);
+            assert_eq!(i2c.regs0[0x46] & 0x80, 0);
+            assert_eq!(i2c.regs0[2] & 0x3f, 0);
+            assert_eq!(i2c.regs0[3] & 1, 0);
+        }
+    }
+
+    #[cfg(feature = "inkplate-direct-clear-powered")]
+    #[test]
+    fn direct_powered_clear_never_scans_or_asserts_oe_without_pgood() {
+        let i2c = FakeI2c::fresh();
+        i2c.rails_ready.set(false);
+        let mut bus = bus_with_i2c(i2c);
+        let check = bus.check_direct_clear_powered();
+        assert!(matches!(check.scan, Err(Inkplate5v2BusError::Power(PowerError::PowerGoodTimeout(0)))));
+        check.shutdown.unwrap();
+        assert_eq!(bus.tx.transmissions, 0);
+        assert!(bus.tx.released);
+        let (_, power, _) = bus.release();
+        let (i2c, _) = power.release();
+        assert!(i2c.writes.iter().all(|&(address, reg, value)|
+            (address, reg) != (0x20, 2) || value & 1 == 0
+        ));
+        assert_eq!(i2c.pmic_enable, 0);
     }
 
     #[cfg(feature = "inkplate-full-refresh")]

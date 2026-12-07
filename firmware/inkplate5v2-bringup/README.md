@@ -221,6 +221,41 @@ and verified shutdown. The panel image should not change. This is
 a timing measurement and a multi-frame transport test, not a powered
 clear. A failure is not permission to retry with bias enabled.
 
+Hardware run dd40380: PASS, 49 direct clear dry passes, 0 row timing
+samples, min/max 27,028/27,270 us, scan 1,608,848 us. Final PCAL
+INPUT0=00 OUTPUT0=C0 DIR0=C7 OUTPUT1=FE DIR1=FE; PGOOD low and
+clock gate off. This completes the logic-only multi-frame gate.
+
+### Explicit one-shot powered direct clear
+
+The experimental `direct-clear-powered` build reuses the exact dry
+clear sequence, prepacked DMA rows, automatic TX stop, BCK route and
+EOF/SPH ordering. It changes only the power path and adds the existing
+powered scan deadline (4 s), rail/control readback before each frame
+and after the final frame, and the established bias shutdown with awake
+PMIC off verification and PGOOD pull restoration. The firmware watchdog
+is 8 s, armed only on an explicit command. Ordinary set_power(true)
+and general powered refresh features remain unavailable with direct I2S.
+There is no automatic retry or arbitrary image command.
+
+After successful CI and review, start from a visible contrasting image
+(such as the Christmas image already used for the previous comparison).
+Use the verified USB recovery setup, supervise the single run, and do
+not repeat on an error or uncertain shutdown. Build and flash:
+
+```sh
+bash build-prepared-row-check.sh direct-clear-powered
+espflash flash --monitor target/inkplate5v2-direct-clear-powered.elf
+```
+
+Enter `ARM DIRECT CLEAR POWERED` once. Expected: 49 completed passes,
+zero row timing samples, PGOOD low, clock gate off, awake PMIC off and
+shutdown verified. Inspect the resulting white screen for retained
+image or unevenness. Report the serial log and visual result. Digital
+readbacks and visible success cannot verify actual rail voltages or
+panel-side signal integrity. On any failure, stop testing, preserve
+the log and disconnect power if shutdown is uncertain.
+
 ### One-row GPIO pulse probe
 
 Build with `bash build-prepared-row-check.sh clock-probe` and flash

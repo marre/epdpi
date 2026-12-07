@@ -88,6 +88,9 @@ jobs:
       - name: Build unpatched direct I2S clock probe
         working-directory: firmware/inkplate5v2-bringup
         run: bash build-prepared-row-check.sh direct-clock-probe
+      - name: Build unpatched fast direct I2S probe
+        working-directory: firmware/inkplate5v2-bringup
+        run: bash build-prepared-row-check.sh direct-fast-probe
       - name: Test full monochrome dry waveform and shutdown
         run: cargo +stable test -p epdpi-esp --features inkplate-mono-dry
       - name: Build opt-in monochrome dry diagnostic

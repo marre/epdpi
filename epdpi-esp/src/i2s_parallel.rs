@@ -138,7 +138,7 @@ compile_error!("inkplate-direct-i2s is restricted to the one-row logic-only prob
 /// before TX, first observed EOF, after the SPH callback, after DMA stop.
 /// Each pair is cumulative (CL rising edges, CL rising edges with SPH low).
 /// Sampling uses consecutive register reads and adds some timing overhead.
-#[cfg(all(feature = "esp32", feature = "inkplate-direct-i2s"))]
+#[cfg(all(feature = "esp32", feature = "inkplate-direct-i2s", not(feature = "inkplate-direct-i2s-fast")))]
 pub fn direct_probe_counts() -> [(u16, u16); 5] {
     reference_row::read_probe_counts()
 }

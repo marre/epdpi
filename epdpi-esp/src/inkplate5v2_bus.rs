@@ -533,14 +533,17 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin> Inkplate5v2Signals
 {
     type Error = Inkplate5v2BusError<I2C::Error, P::Error, ()>;
 
+    #[cfg_attr(feature = "inkplate-direct-i2s-fast", inline(always))]
     async fn set_le(&mut self, high: bool) -> Result<(), Self::Error> {
         let pin = &mut self.pins.le;
         if high { pin.set_high() } else { pin.set_low() }.map_err(Inkplate5v2BusError::Gpio)
     }
+    #[cfg_attr(feature = "inkplate-direct-i2s-fast", inline(always))]
     async fn set_ckv(&mut self, high: bool) -> Result<(), Self::Error> {
         let pin = &mut self.pins.ckv;
         if high { pin.set_high() } else { pin.set_low() }.map_err(Inkplate5v2BusError::Gpio)
     }
+    #[cfg_attr(feature = "inkplate-direct-i2s-fast", inline(always))]
     async fn set_sph(&mut self, high: bool) -> Result<(), Self::Error> {
         let pin = &mut self.pins.sph;
         if high { pin.set_high() } else { pin.set_low() }.map_err(Inkplate5v2BusError::Gpio)

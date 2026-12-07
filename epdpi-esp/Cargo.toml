@@ -40,6 +40,8 @@ inkplate-prepared-start = ["inkplate-row-diagnostic"]
 inkplate-clock-probe = ["inkplate-prepared-start"]
 # Logic-only direct I2S experiment; does not compile the patched HAL APIs.
 inkplate-direct-i2s = ["inkplate-clock-probe"]
+# Same logic-only profile, with an IRAM sender and no mid-row PCNT sampling.
+inkplate-direct-i2s-fast = ["inkplate-direct-i2s"]
 inkplate-mono-dry = ["inkplate-prepared-start"]
 inkplate-mono-refresh = ["inkplate-mono-dry", "inkplate-bias-diagnostic"]
 inkplate-full-refresh = ["inkplate-prepared-start", "inkplate-bias-diagnostic"]

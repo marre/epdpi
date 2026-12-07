@@ -256,6 +256,8 @@ fn main() -> ! {
     esp_println::println!("Prepared I2S start: DMA and FIFO before SPH/CKV; 1 ms priming deadline.");
     #[cfg(feature = "direct-clock-probe")]
     esp_println::println!("Direct I2S: vendor configuration and DMA EOF, unpatched HAL; logic only.");
+    #[cfg(feature = "direct-fast-probe")]
+    esp_println::println!("Fast I2S probe: IRAM sender, no mid-row PCNT reads.");
     esp_println::println!("Before flashing, verify the original full-flash backup and ROM recovery.");
 
     let i2c = match I2c::new(peripherals.I2C0, I2cConfig::default()
@@ -810,7 +812,7 @@ fn main() -> ! {
             #[cfg(feature = "clock-probe")]
             {
                 capture.report(probe_mode);
-                #[cfg(feature = "direct-clock-probe")]
+                #[cfg(all(feature = "direct-clock-probe", not(feature = "direct-fast-probe")))]
                 if result.is_ok() {
                     for (label, (cl, sph_low)) in [
                         "before DMA", "before TX", "EOF observed", "after SPH high", "after DMA stop",

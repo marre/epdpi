@@ -87,6 +87,7 @@ pub async fn frame_start<S: Inkplate5v2Signals>(
     sync(feature = "blocking", keep_self),
     async(not(feature = "blocking"), keep_self)
 )]
+#[cfg_attr(feature = "inkplate-direct-i2s-fast", inline(always))]
 pub async fn row_start<S: Inkplate5v2Signals>(
     pins: &mut S,
 ) -> Result<(), S::Error> {
@@ -100,6 +101,7 @@ pub async fn row_start<S: Inkplate5v2Signals>(
     sync(feature = "blocking", keep_self),
     async(not(feature = "blocking"), keep_self)
 )]
+#[cfg_attr(feature = "inkplate-direct-i2s-fast", inline(always))]
 pub async fn row_end<S: Inkplate5v2Signals>(
     pins: &mut S,
 ) -> Result<(), S::Error> {

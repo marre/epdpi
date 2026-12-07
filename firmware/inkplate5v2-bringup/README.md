@@ -137,6 +137,23 @@ TX/EOF interval and software overhead after EOF. The consecutive
 counter reads perturb timing slightly; use the stage counts as a
 diagnostic rather than a cycle-exact waveform.
 
+The third run (32c38d5) measured CL=1417, SPH-low=575, D0-high=0,
+D1-high=319 and LE=1, with shutdown verified. Cumulative CL counts:
+before DMA 0, before TX 0, EOF observed 443, after SPH high 575,
+after stopping DMA 707. The large tail and changing SPH-low count
+suggest software latency and measurement overhead; the location of
+the actual hardware EOF edge is not established by these samples.
+
+Build the separate fast comparison using
+`bash build-prepared-row-check.sh direct-fast-probe` and flash
+`target/inkplate5v2-direct-fast-probe.elf`. Use the same
+`ARM PROBE REFERENCE` command. It puts the sender in instruction RAM,
+avoids mid-row PCNT samples and reduces timer-poll frequency. It
+keeps the register profile, DMA timeout, latch delays, final capture
+and logic-only interlocks unchanged. The ordinary direct-clock-probe
+remains available to localize delays. Compare repeated boots of both
+before deciding how to change the row/latch contract.
+
 Compare the results with the vendor probe using the same measurement
 window. Register readback and pad counts are necessary but do not prove
 electrical equivalence at the panel. Do not energize the display using

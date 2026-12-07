@@ -13,12 +13,12 @@ use esp_hal::{
 
 // Only the one-row diagnostic has exclusive ownership of the PCNT units.
 // Read the counters without printing, pausing, or clearing them mid-row.
-#[cfg(feature = "inkplate-direct-i2s")]
+#[cfg(all(feature = "inkplate-direct-i2s", not(feature = "inkplate-direct-i2s-fast")))]
 use core::sync::atomic::AtomicU32;
-#[cfg(feature = "inkplate-direct-i2s")]
+#[cfg(all(feature = "inkplate-direct-i2s", not(feature = "inkplate-direct-i2s-fast")))]
 static PROBE_COUNTS: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
 
-#[cfg(feature = "inkplate-direct-i2s")]
+#[cfg(all(feature = "inkplate-direct-i2s", not(feature = "inkplate-direct-i2s-fast")))]
 #[inline(always)]
 fn probe_counts() -> u32 {
     let regs = esp_hal::peripherals::PCNT::regs();
@@ -27,7 +27,7 @@ fn probe_counts() -> u32 {
     cl | (sph_low << 16)
 }
 
-#[cfg(feature = "inkplate-direct-i2s")]
+#[cfg(all(feature = "inkplate-direct-i2s", not(feature = "inkplate-direct-i2s-fast")))]
 pub(super) fn read_probe_counts() -> [(u16, u16); 5] {
     PROBE_COUNTS.each_ref().map(|sample| {
         let value = sample.load(Ordering::Relaxed);
@@ -130,6 +130,10 @@ pub(crate) fn stop() {
     fence(Ordering::SeqCst);
 }
 
+// Match the vendor's instruction-RAM hot path without changing the
+// register profile or GPIO latch delays. The fast probe omits the
+// counter reads and stores from the measured build.
+#[cfg_attr(feature = "inkplate-direct-i2s-fast", esp_hal::ram)]
 pub(crate) fn send<E>(
     buffer: &mut DmaTxBuf,
     before_start: impl FnOnce() -> Result<(), E>,
@@ -170,37 +174,44 @@ pub(crate) fn send<E>(
     regs.out_link().modify(|_, w| unsafe { w.outlink_addr().bits(descriptor & 0x000f_ffff) });
     let started = Instant::now();
     fence(Ordering::SeqCst);
-    #[cfg(feature = "inkplate-direct-i2s")]
+    #[cfg(all(feature = "inkplate-direct-i2s", not(feature = "inkplate-direct-i2s-fast")))]
     let before_dma = probe_counts();
     regs.out_link().modify(|_, w| w.outlink_start().set_bit());
     if let Err(error) = before_start() {
         stop();
         return Err(BoardRowStartError::Control(error));
     }
-    #[cfg(feature = "inkplate-direct-i2s")]
+    #[cfg(all(feature = "inkplate-direct-i2s", not(feature = "inkplate-direct-i2s-fast")))]
     let before_tx = probe_counts();
     regs.conf().modify(|_, w| w.tx_start().set_bit());
 
     // Read the hardware status in short bursts to keep the timer read
     // off most polls. A failed transfer always stops TX and resets DMA.
+    // The timer read is deliberately outside the inner loop. In the
+    // fast logic-only build, check less often to avoid a timer call in
+    // the typical short transfer, but retain the same 25 ms deadline.
+    #[cfg(feature = "inkplate-direct-i2s-fast")]
+    const POLLS_PER_CHECK: usize = 256;
+    #[cfg(not(feature = "inkplate-direct-i2s-fast"))]
+    const POLLS_PER_CHECK: usize = 32;
     loop {
-        for _ in 0..32 {
+        for _ in 0..POLLS_PER_CHECK {
             let status = regs.int_raw().read();
             if status.out_dscr_err().bit_is_set() {
                 stop();
                 return Err(BoardRowStartError::Dma(I2sTxError::Dma(DmaError::DescriptorError)));
             }
             if status.out_total_eof().bit_is_set() {
-                #[cfg(feature = "inkplate-direct-i2s")]
+                #[cfg(all(feature = "inkplate-direct-i2s", not(feature = "inkplate-direct-i2s-fast")))]
                 let at_eof = probe_counts();
                 let result = on_eof();
-                #[cfg(feature = "inkplate-direct-i2s")]
+                #[cfg(all(feature = "inkplate-direct-i2s", not(feature = "inkplate-direct-i2s-fast")))]
                 let after_sph = probe_counts();
                 let pending = regs.int_raw().read().bits();
                 regs.int_clr().write(|w| unsafe { w.bits(pending) });
                 regs.out_link().modify(|_, w| w.outlink_stop().set_bit());
                 regs.out_link().modify(|_, w| w.outlink_start().clear_bit());
-                #[cfg(feature = "inkplate-direct-i2s")]
+                #[cfg(all(feature = "inkplate-direct-i2s", not(feature = "inkplate-direct-i2s-fast")))]
                 {
                     let after_dma = probe_counts();
                     for (slot, sample) in PROBE_COUNTS.iter().zip([

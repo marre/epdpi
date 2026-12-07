@@ -1990,16 +1990,18 @@ mod tests {
         use epdpi::{Ed052tc4, EpdPanel};
         // Check the actual DMA-bound row sampled at the beginning of every
         // frame, not just the generator or the count of accepted rows.
-        for mode in 0..3 {
+        for mode in 0..4 {
             let mut bus = bus();
             let check = match mode {
                 0 => bus.check_direct_bands_powered(),
                 1 => bus.check_direct_bands_paced(),
-                _ => bus.check_direct_bands_bitmap(),
+                2 => bus.check_direct_bands_bitmap(),
+                _ => bus.check_direct_bands_bitmap_clean(),
             };
             check.shutdown.unwrap();
             let timing = check.scan.unwrap();
             assert_eq!(timing.passes, 58);
+            assert_eq!(timing.bitmap_clean_frames, if mode == 3 { 23 } else { 0 });
             assert_eq!(timing.row_timing.rows, 0);
             assert_eq!(bus.tx.transmissions, 58 * INKPLATE5V2_ROWS);
             assert_eq!(bus.tx.frame_samples.len(), 58);

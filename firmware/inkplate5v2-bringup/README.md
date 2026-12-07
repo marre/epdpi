@@ -454,6 +454,34 @@ Compare with the already recorded prepacked and paced results.
 If this also fails, use comparative vendor/Rust instrumentation
 rather than adjusting drive, bias or waveform blindly.
 
+Hardware result for 9a4220b: ordinary bitmap bands look great
+except shade 7, which retained part of the preceding Christmas
+image and looked about as gray as shade 4. Shade 7 has nine hold
+codes in the vendor LUT. It depends on the initial cleaning cycle
+to reach white; drawing cannot repair residual artwork in that
+band. This points to incomplete conditioning, not a reason to
+modify the shade-7 LUT.
+
+### Clean via the successful bitmap path
+
+`ARM DIRECT BANDS CLEAN BITMAP` keeps the successful bitmap drawing
+path and applies its ordinary per-two-row lookup and packing to
+the final 23 cleaning frames (11 darken, one hold, 11 lighten).
+The first 25 cleaning frames and final discharge are unchanged.
+The entire sequence remains exactly 58 frames; host tests compare
+the bytes for every row of every pass against the previous bitmap
+test and verify fake DMA frame samples. No new voltage, LUT, frame
+count, clock, GPIO or latch change. This intentionally changes the
+row execution cadence for a complete dark/light cleaning cycle,
+not just one polarity. It is an experiment, not a validated drive
+duration. Existing four-second scan deadline and watchdog remain
+unchanged; stop on timeout or uncertain shutdown. New serial output
+reports the 23 cleaning frame timing range and nine drawing frame
+durations. After CI and review pass, test once from the current image
+and compare whiteness, ghosts and all other shades. If no improvement,
+obtain vendor/Rust instrumentation rather than add more frames or
+change VCOM.
+
 ### One-row GPIO pulse probe
 
 Build with `bash build-prepared-row-check.sh clock-probe` and flash

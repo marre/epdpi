@@ -474,7 +474,7 @@ fn main() -> ! {
 
         #[cfg(feature = "direct-image-powered")]
         #[derive(Clone, Copy, Debug)]
-        enum DirectImage { Clear, Grayscale, Christmas, Bands, BandsPaced, MonoBands, MonoDrive, BandsBitmap }
+        enum DirectImage { Clear, Grayscale, Christmas, Bands, BandsPaced, MonoBands, MonoDrive, BandsBitmap, BandsBitmapClean }
         #[cfg(feature = "direct-image-powered")]
         let direct_image = {
             let commands = [
@@ -484,6 +484,7 @@ fn main() -> ! {
                 ("ARM DIRECT BANDS", DirectImage::Bands),
                 ("ARM DIRECT BANDS PACED", DirectImage::BandsPaced),
                 ("ARM DIRECT BANDS BITMAP", DirectImage::BandsBitmap),
+                ("ARM DIRECT BANDS CLEAN BITMAP", DirectImage::BandsBitmapClean),
                 ("ARM DIRECT MONO BANDS", DirectImage::MonoBands),
                 ("ARM DIRECT MONO DRIVE", DirectImage::MonoDrive),
             ];
@@ -825,6 +826,7 @@ fn main() -> ! {
                     DirectImage::Bands => bus.check_direct_bands_powered(),
                     DirectImage::BandsPaced => bus.check_direct_bands_paced(),
                     DirectImage::BandsBitmap => bus.check_direct_bands_bitmap(),
+                    DirectImage::BandsBitmapClean => bus.check_direct_bands_bitmap_clean(),
                     DirectImage::MonoBands | DirectImage::MonoDrive => bus.check_direct_mono_bands(),
                     DirectImage::Clear => bus.check_direct_clear_powered(),
                 };
@@ -869,6 +871,10 @@ fn main() -> ! {
                     let row = &timing.row_timing;
                     if timing.gray_phase_us.iter().any(|&us| us != 0) {
                         esp_println::println!("Grayscale phase durations (us): {:?}", timing.gray_phase_us);
+                    }
+                    if timing.bitmap_clean_frames != 0 {
+                        esp_println::println!("Bitmap cleaning: {} frames; min/max={} / {} us.",
+                            timing.bitmap_clean_frames, timing.bitmap_clean_min_us, timing.bitmap_clean_max_us);
                     }
                     if row.rows == 0 {
                         esp_println::println!("Row timing: {} samples (instrumentation disabled).", row.rows);

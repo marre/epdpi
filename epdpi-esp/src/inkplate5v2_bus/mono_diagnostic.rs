@@ -52,6 +52,10 @@ static GRAY_BANDS_IMAGE: [u8; DEMO_HEIGHT * GRAY_STRIDE] = {
     image
 };
 
+// Shade zero supplies darken, hold and lighten in phases 2, 0 and 4.
+// A real static bitmap uses the same lookup path as the artwork.
+static GRAY_CLEAN_IMAGE: [u8; DEMO_HEIGHT * GRAY_STRIDE] = [0; DEMO_HEIGHT * GRAY_STRIDE];
+
 /// Fixed target images supported by the one-shot panel diagnostic.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MonoPattern {
@@ -71,6 +75,8 @@ pub enum MonoPattern {
     ShadeBandsPaced,
     /// Same vertical bands via the ordinary grayscale bitmap rendering path.
     ShadeBandsBitmap,
+    /// Bitmap drawing, with the final complete cleaning cycle also repacked.
+    ShadeBandsBitmapClean,
     /// Alternating black and white vertical bands using the vendor mono tail.
     MonoBands,
 }
@@ -78,13 +84,15 @@ pub enum MonoPattern {
 impl MonoPattern {
     /// Whether the image uses the full ED052TC4 grayscale waveform.
     pub const fn is_grayscale(self) -> bool {
-        matches!(self, Self::Grayscale | Self::Christmas | Self::ShadeBands | Self::ShadeBandsPaced | Self::ShadeBandsBitmap)
+        matches!(self, Self::Grayscale | Self::Christmas | Self::ShadeBands | Self::ShadeBandsPaced | Self::ShadeBandsBitmap | Self::ShadeBandsBitmapClean)
     }
 }
 
 #[derive(Clone, Copy)]
 enum Pass {
     Uniform(u8),
+    /// Uniform cleaning code generated via the ordinary Gray3 image LUT.
+    UniformBitmap { phase: usize },
     Draw { white: u8 },
     Gray { phase: usize },
 }
@@ -128,8 +136,21 @@ const GRAY_DRIVE_BYTES: [[u8; 256]; GRAY_PHASES] = {
 
 fn passes(pattern: MonoPattern) -> impl Iterator<Item = (Pass, usize)> {
     let tail: &[(Pass, usize)] = if pattern.is_grayscale() { &GRAY_TAIL } else { &MONO_TAIL };
-    Ed052tc4::CLEAR_SEQUENCE.iter()
-        .map(|&(code, repeat)| (Pass::Uniform(code as u8 * 0x55), repeat))
+    Ed052tc4::CLEAR_SEQUENCE.iter().enumerate()
+        .map(move |(index, &(code, repeat))| {
+            let pass = if pattern == MonoPattern::ShadeBandsBitmapClean && index >= 5 {
+                // Repack the entire final darken/hold/lighten cycle.
+                match code {
+                    epdpi::DriveCode::Darken => Pass::UniformBitmap { phase: 2 },
+                    epdpi::DriveCode::Hold => Pass::UniformBitmap { phase: 0 },
+                    epdpi::DriveCode::Lighten => Pass::UniformBitmap { phase: 4 },
+                    _ => Pass::Uniform(code as u8 * 0x55),
+                }
+            } else {
+                Pass::Uniform(code as u8 * 0x55)
+            };
+            (pass, repeat)
+        })
         .chain(tail.iter().copied())
 }
 
@@ -151,12 +172,16 @@ impl Pass {
                     band.fill(GRAY_DRIVE_BYTES[phase][shade * 0x11]);
                 }
             }
-            Self::Gray { phase } => {
+            Self::Gray { phase } | Self::UniformBitmap { phase } => {
                 let start = (y / 2) * GRAY_STRIDE;
-                let image = match pattern {
-                    MonoPattern::Christmas => CHRISTMAS,
-                    MonoPattern::ShadeBandsBitmap => &GRAY_BANDS_IMAGE,
-                    _ => GRAY_DEPARTURES,
+                let image = if matches!(self, Self::UniformBitmap { .. }) {
+                    &GRAY_CLEAN_IMAGE
+                } else {
+                    match pattern {
+                        MonoPattern::Christmas => CHRISTMAS,
+                        MonoPattern::ShadeBandsBitmap | MonoPattern::ShadeBandsBitmapClean => &GRAY_BANDS_IMAGE,
+                        _ => GRAY_DEPARTURES,
+                    }
                 };
                 let image_row = &image[start..start + GRAY_STRIDE];
                 for (pixel, &shade_pair) in pixels.iter_mut().zip(image_row) {
@@ -276,6 +301,10 @@ pub struct MonoDryTiming {
     /// Individual grayscale drawing frame times, excluding inter-frame rail checks.
     /// Zero for modes without a grayscale drawing phase.
     pub gray_phase_us: [u64; GRAY_PHASES],
+    /// Number and min/max duration of cleaning frames using bitmap conversion.
+    pub bitmap_clean_frames: usize,
+    pub bitmap_clean_min_us: u64,
+    pub bitmap_clean_max_us: u64,
 }
 
 type ScanResult<I, P, T> = Result<MonoDryTiming, Inkplate5v2BusError<I, P, T>>;
@@ -381,6 +410,14 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     #[cfg(feature = "inkplate-direct-image-powered")]
     pub fn check_direct_bands_bitmap(&mut self) -> MonoRefreshCheck<I2C::Error, P::Error, TX::Error> {
         self.run_direct_powered(MonoPattern::ShadeBandsBitmap, passes(MonoPattern::ShadeBandsBitmap))
+    }
+
+    /// Keep the successful bitmap drawing path and generate the last
+    /// complete cleaning cycle through the same image lookup path.
+    /// No extra frames, rail changes or increased scan deadline.
+    #[cfg(feature = "inkplate-direct-image-powered")]
+    pub fn check_direct_bands_bitmap_clean(&mut self) -> MonoRefreshCheck<I2C::Error, P::Error, TX::Error> {
+        self.run_direct_powered(MonoPattern::ShadeBandsBitmapClean, passes(MonoPattern::ShadeBandsBitmapClean))
     }
 
     /// Independent spatial control using the existing vendor mono sequence.
@@ -489,10 +526,14 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             scan_us: 0,
             row_timing: MonoRowTiming::default(),
             gray_phase_us: [0; GRAY_PHASES],
+            bitmap_clean_frames: 0,
+            bitmap_clean_min_us: u64::MAX,
+            bitmap_clean_max_us: 0,
         };
         for (pass, repeat) in sequence {
             let varies_by_row = match pass {
                 Pass::Uniform(_) => false,
+                Pass::UniformBitmap { .. } => true,
                 Pass::Draw { .. } => pattern == MonoPattern::Departures,
                 Pass::Gray { .. } => !matches!(pattern, MonoPattern::ShadeBands | MonoPattern::ShadeBandsPaced),
             };
@@ -537,6 +578,11 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                 let elapsed = self.power.now_us().saturating_sub(start);
                 if let Pass::Gray { phase } = pass {
                     timing.gray_phase_us[phase] = elapsed;
+                }
+                if matches!(pass, Pass::UniformBitmap { .. }) {
+                    timing.bitmap_clean_frames += 1;
+                    timing.bitmap_clean_min_us = timing.bitmap_clean_min_us.min(elapsed);
+                    timing.bitmap_clean_max_us = timing.bitmap_clean_max_us.max(elapsed);
                 }
                 timing.passes += 1;
                 timing.min_pass_us = timing.min_pass_us.min(elapsed);
@@ -649,6 +695,31 @@ mod tests {
         assert_eq!(passes(MonoPattern::ShadeBandsPaced).map(|(_, n)| n).sum::<usize>(), 58);
         assert_eq!(passes(MonoPattern::ShadeBandsBitmap).map(|(_, n)| n).sum::<usize>(), 58);
         assert_eq!(passes(MonoPattern::MonoBands).map(|(_, n)| n).sum::<usize>(), 53);
+    }
+
+    #[test]
+    fn bitmap_clean_preserves_every_waveform_frame_and_row() {
+        let baseline = passes(MonoPattern::ShadeBandsBitmap);
+        let candidate = passes(MonoPattern::ShadeBandsBitmapClean);
+        let mut bitmap_frames = 0;
+        let mut groups = 0;
+        for ((expected, n), (actual, m)) in baseline.zip(candidate) {
+            assert_eq!(n, m);
+            if matches!(actual, Pass::UniformBitmap { .. }) {
+                assert!((5..=7).contains(&groups));
+                bitmap_frames += m;
+            }
+            for y in 0..INKPLATE5V2_ROWS {
+                let reference = expected.row(MonoPattern::ShadeBandsBitmap, y);
+                let row = actual.row(MonoPattern::ShadeBandsBitmapClean, y);
+                assert_eq!(row, reference);
+                assert_eq!(PackedMonoRow::new(&row).unwrap().as_bytes(),
+                    PackedMonoRow::new(&reference).unwrap().as_bytes());
+            }
+            groups += 1;
+        }
+        assert_eq!(groups, 18);
+        assert_eq!(bitmap_frames, 23);
     }
 
     #[test]

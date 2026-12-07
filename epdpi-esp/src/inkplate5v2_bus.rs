@@ -331,6 +331,8 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
         #[cfg(feature = "inkplate-clock-probe")]
         if self.reference_row {
             self.tx.send_reference_row(before_start, on_dma_eof)?;
+            // Only the automatic-stop sender guarantees TX idle here.
+            #[cfg(feature = "inkplate-direct-i2s-stop")]
             on_idle();
             return Ok(());
         }

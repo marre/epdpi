@@ -759,17 +759,21 @@ fn main() -> ! {
             match (result, final_snapshot) {
                 (Ok(timing), Ok(snapshot)) if !snapshot.pgood_pin_high() && !snapshot.clock_enabled() => {
                     let row = &timing.row_timing;
-                    esp_println::println!("Row timing: {} samples; total/max in us", row.rows);
-                    for (label, phase) in [
-                        ("stage", &row.stage), ("prime", &row.prime), ("TX", &row.tx),
-                        ("reclaim", &row.reclaim), ("latch", &row.latch),
-                    ] {
-                        esp_println::println!("  {label}: {} / {}", phase.total_us, phase.max_us);
+                    if cfg!(feature = "direct-clear-dry") {
+                        esp_println::println!("Row timing: {} samples (instrumentation disabled).", row.rows);
+                    } else {
+                        esp_println::println!("Row timing: {} samples; total/max in us", row.rows);
+                        for (label, phase) in [
+                            ("stage", &row.stage), ("prime", &row.prime), ("TX", &row.tx),
+                            ("reclaim", &row.reclaim), ("latch", &row.latch),
+                        ] {
+                            esp_println::println!("  {label}: {} / {}", phase.total_us, phase.max_us);
+                        }
+                        esp_println::println!(
+                            "Outside measured row phases: {} us",
+                            timing.scan_us.saturating_sub(row.total_us()),
+                        );
                     }
-                    esp_println::println!(
-                        "Outside measured row phases: {} us",
-                        timing.scan_us.saturating_sub(row.total_us()),
-                    );
                     #[cfg(feature = "mono-first-refresh")]
                     let (kind, status) = {
                         let kind = if pattern.is_grayscale() {

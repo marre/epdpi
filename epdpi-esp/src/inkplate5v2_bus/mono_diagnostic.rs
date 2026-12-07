@@ -457,6 +457,29 @@ mod tests {
         assert_eq!(last[PIXEL_BYTES..], [0; 16]);
     }
 
+    #[cfg(feature = "inkplate-direct-clear-dry")]
+    #[test]
+    fn direct_clear_rows_match_core_uniform_waveform() {
+        use epdpi::waveform::WaveformEngine;
+        let expected = Ed052tc4::CLEAR_SEQUENCE.iter().copied()
+            .chain(core::iter::once((Ed052tc4::POST_REFRESH_CODE, 1)));
+        let mut actual = clear_passes();
+        let mut frames = 0;
+        for (code, repeat) in expected {
+            let Some((pass, count)) = actual.next() else {
+                panic!("missing clear pass");
+            };
+            assert_eq!(repeat, count);
+            let mut reference = [0; INKPLATE5V2_ROW_BYTES];
+            WaveformEngine::uniform_scanline::<Ed052tc4>(code, &mut reference);
+            assert_eq!(pass.row(MonoPattern::Checkerboard, 0), reference);
+            assert_eq!(pass.row(MonoPattern::Checkerboard, INKPLATE5V2_ROWS - 1), reference);
+            frames += repeat;
+        }
+        assert!(actual.next().is_none());
+        assert_eq!(frames, 49);
+    }
+
     #[test]
     fn grayscale_refresh_uses_all_nine_phases_and_finishes_with_skip() {
         assert_eq!(passes(MonoPattern::Grayscale).map(|(_, n)| n).sum::<usize>(), 58);

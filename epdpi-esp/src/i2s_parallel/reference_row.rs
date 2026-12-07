@@ -81,9 +81,10 @@ pub(crate) fn configure() {
         w.tx_data_num().bits(1);
         w.dscr_en().set_bit()
     });
-    regs.conf1().write(|w| {
-        w.tx_stop_en().clear_bit();
-        w.rx_pcm_bypass().clear_bit();
+    // PAC write() starts from the register reset value (0x89), not zero.
+    // The vendor starts from zero and sets only TX PCM bypass (0x08).
+    regs.conf1().write(|w| unsafe {
+        w.bits(0);
         w.tx_pcm_bypass().set_bit()
     });
     regs.conf_chan().write(|w| unsafe {
@@ -128,7 +129,17 @@ pub(crate) fn send<E>(
     regs.int_clr().write(|w| unsafe { w.bits(pending) });
     // The aligned Inkplate descriptor is prepared before this point. Use
     // bursts and disable automatic write-back as in Soldered's sender.
+    #[cfg(not(feature = "inkplate-direct-i2s"))]
     regs.lc_conf().write(|w| {
+        w.out_data_burst_en().set_bit();
+        w.outdscr_burst_en().set_bit()
+    });
+    // The vendor assigns LC_CONF, not a read/modify/write, and leaves
+    // OUT_EOF_MODE (bit 8) clear. PAC write() otherwise retains its
+    // reset default of 1, giving 0xB00 rather than the vendor's 0xA00.
+    #[cfg(feature = "inkplate-direct-i2s")]
+    regs.lc_conf().write(|w| unsafe {
+        w.bits(0);
         w.out_data_burst_en().set_bit();
         w.outdscr_burst_en().set_bit()
     });

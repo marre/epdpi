@@ -119,6 +119,13 @@ mode, divider 5/2, FIFO threshold 1 and channel configuration. HAL
 peripheral ownership, clock enabling and DMA allocation are retained.
 The existing patched clock-probe build remains available for comparison.
 
+First hardware run (7389453, logic only): CL=1069, SPH-low=509,
+D0-high=0, D1-high=319, LE=1; shutdown verified. The register dump
+showed CONF1=0x09 and LC_CONF=0xB00, rather than the vendor's 0x08
+and 0xA00. The PAC write default introduced TX_PCM_CONF and
+OUT_EOF_MODE bits. The follow-up explicitly starts these writes from
+zero. Check both readbacks and the pad counts before further changes.
+
 Compare the results with the vendor probe using the same measurement
 window. Register readback and pad counts are necessary but do not prove
 electrical equivalence at the panel. Do not energize the display using

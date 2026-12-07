@@ -54,12 +54,16 @@ pub enum MonoPattern {
     Christmas,
     /// Eight equal-width, full-height bars, from logical black to white.
     ShadeBands,
+    /// Identical eight-shade bands with bounded drawing-row pacing.
+    ShadeBandsPaced,
+    /// Alternating black and white vertical bands using the vendor mono tail.
+    MonoBands,
 }
 
 impl MonoPattern {
     /// Whether the image uses the full ED052TC4 grayscale waveform.
     pub const fn is_grayscale(self) -> bool {
-        matches!(self, Self::Grayscale | Self::Christmas | Self::ShadeBands)
+        matches!(self, Self::Grayscale | Self::Christmas | Self::ShadeBands | Self::ShadeBandsPaced)
     }
 }
 
@@ -127,7 +131,7 @@ impl Pass {
         let pixels = &mut row[..PIXEL_BYTES];
         match self {
             Self::Uniform(code) => pixels.fill(code),
-            Self::Gray { phase } if pattern == MonoPattern::ShadeBands => {
+            Self::Gray { phase } if matches!(pattern, MonoPattern::ShadeBands | MonoPattern::ShadeBandsPaced) => {
                 for (shade, band) in pixels.chunks_exact_mut(PIXEL_BYTES / 8).enumerate() {
                     band.fill(GRAY_DRIVE_BYTES[phase][shade * 0x11]);
                 }
@@ -138,6 +142,11 @@ impl Pass {
                 let image_row = &image[start..start + GRAY_STRIDE];
                 for (pixel, &shade_pair) in pixels.iter_mut().zip(image_row) {
                     *pixel = GRAY_DRIVE_BYTES[phase][usize::from(shade_pair)];
+                }
+            }
+            Self::Draw { white } if pattern == MonoPattern::MonoBands => {
+                for (band, bytes) in pixels.chunks_exact_mut(PIXEL_BYTES / 8).enumerate() {
+                    bytes.fill(if band % 2 == 0 { 0x55 } else { white });
                 }
             }
             Self::Draw { white } if pattern == MonoPattern::Departures => {
@@ -245,6 +254,9 @@ pub struct MonoDryTiming {
     pub scan_us: u64,
     /// Breakdown of row execution time.
     pub row_timing: MonoRowTiming,
+    /// Individual grayscale drawing frame times, excluding inter-frame rail checks.
+    /// Zero for modes without a grayscale drawing phase.
+    pub gray_phase_us: [u64; GRAY_PHASES],
 }
 
 type ScanResult<I, P, T> = Result<MonoDryTiming, Inkplate5v2BusError<I, P, T>>;
@@ -336,6 +348,21 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         self.run_direct_powered(MonoPattern::ShadeBands, passes(MonoPattern::ShadeBands))
     }
 
+    /// Same exact eight-shade bytes as the unpaced bands, but insert a
+    /// fixed 45 us gap before subsequent rows of drawing frames only.
+    /// This approaches the already observed ~62 ms image drawing frames
+    /// without altering the source clock, pulse count, waveform or cleaning.
+    #[cfg(feature = "inkplate-direct-image-powered")]
+    pub fn check_direct_bands_paced(&mut self) -> MonoRefreshCheck<I2C::Error, P::Error, TX::Error> {
+        self.run_direct_powered(MonoPattern::ShadeBandsPaced, passes(MonoPattern::ShadeBandsPaced))
+    }
+
+    /// Independent spatial control using the existing vendor mono sequence.
+    #[cfg(feature = "inkplate-direct-image-powered")]
+    pub fn check_direct_mono_bands(&mut self) -> MonoRefreshCheck<I2C::Error, P::Error, TX::Error> {
+        self.run_direct_powered(MonoPattern::MonoBands, passes(MonoPattern::MonoBands))
+    }
+
     #[cfg(feature = "inkplate-direct-clear-powered")]
     fn run_direct_powered(&mut self, pattern: MonoPattern, sequence: impl Iterator<Item = (Pass, usize)>) -> MonoRefreshCheck<I2C::Error, P::Error, TX::Error> {
         if self.faulted {
@@ -425,12 +452,13 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             max_pass_us: 0,
             scan_us: 0,
             row_timing: MonoRowTiming::default(),
+            gray_phase_us: [0; GRAY_PHASES],
         };
         for (pass, repeat) in sequence {
             let varies_by_row = match pass {
                 Pass::Uniform(_) => false,
                 Pass::Draw { .. } => pattern == MonoPattern::Departures,
-                Pass::Gray { .. } => pattern != MonoPattern::ShadeBands,
+                Pass::Gray { .. } => !matches!(pattern, MonoPattern::ShadeBands | MonoPattern::ShadeBandsPaced),
             };
             let pack_row = |y| PackedMonoRow::new(&pass.row(pattern, y))
                 .map_err(|_| Inkplate5v2BusError::RowLength);
@@ -445,6 +473,15 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                 self.start_frame_inner()?;
                 let mut image_row = PackedMonoRow([0; INKPLATE5V2_ROW_BYTES]);
                 for y in 0..INKPLATE5V2_ROWS {
+                    // Match the previously exercised drawing cadence, not
+                    // by adding powered frames or changing the LUT, but
+                    // by inserting a bounded inter-row gap at the same
+                    // point where image conversion normally runs. The
+                    // preceding row has drained and been latched.
+                    if y != 0 && pattern == MonoPattern::ShadeBandsPaced && matches!(pass, Pass::Gray { .. }) {
+                        let mut signals = super::Signals { power: &mut self.power, pins: &mut self.pins };
+                        super::Inkplate5v2Signals::busy_wait_us(&mut signals, 45);
+                    }
                     #[cfg(any(feature = "inkplate-mono-refresh", feature = "inkplate-direct-clear-powered"))]
                     if powered && self.power.now_us().saturating_sub(started) >= POWERED_SCAN_BUDGET_US {
                         return Err(Inkplate5v2BusError::ScanTimedOut);
@@ -462,6 +499,9 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                 }
                 self.end_frame_inner()?;
                 let elapsed = self.power.now_us().saturating_sub(start);
+                if let Pass::Gray { phase } = pass {
+                    timing.gray_phase_us[phase] = elapsed;
+                }
                 timing.passes += 1;
                 timing.min_pass_us = timing.min_pass_us.min(elapsed);
                 timing.max_pass_us = timing.max_pass_us.max(elapsed);
@@ -560,8 +600,12 @@ mod tests {
             let pass = Pass::Gray { phase };
             assert_eq!(pass.row(MonoPattern::ShadeBands, 0), reference);
             assert_eq!(pass.row(MonoPattern::ShadeBands, INKPLATE5V2_ROWS - 1), reference);
+            assert_eq!(pass.row(MonoPattern::ShadeBandsPaced, 0), reference);
+            assert_eq!(pass.row(MonoPattern::ShadeBandsPaced, INKPLATE5V2_ROWS - 1), reference);
         }
         assert_eq!(passes(MonoPattern::ShadeBands).map(|(_, n)| n).sum::<usize>(), 58);
+        assert_eq!(passes(MonoPattern::ShadeBandsPaced).map(|(_, n)| n).sum::<usize>(), 58);
+        assert_eq!(passes(MonoPattern::MonoBands).map(|(_, n)| n).sum::<usize>(), 53);
     }
 
     #[test]

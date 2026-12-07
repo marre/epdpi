@@ -335,6 +335,34 @@ experiment, not a change to the panel's electrical settings.
 Absolute white level and the cause of the light-shade defect
 remain unverified.
 
+Hardware run e654096, baseline unpaced bands: 58 frames, 27,749–28,022 us,
+1,953,189 us total, verified shutdown. Operator saw a uniform slightly
+gray image, not eight bands. The departure image had visible features at
+~62 ms drawing-frame maximum. Do not proceed to the speed build as the
+next test. This is a functional grayscale failure, not a shutdown failure.
+
+After CI and review pass, use the normal `direct-image-powered` build,
+not the speed build, for two separately armed runs:
+
+- `ARM DIRECT MONO BANDS`: alternating black and white vertical bars,
+  vendor's existing 53-frame monochrome sequence. A spatial control
+  independent of the grayscale LUT.
+- `ARM DIRECT BANDS PACED`: identical nine drawing-phase bytes to
+  `ARM DIRECT BANDS`, but insert a 45 us inter-row gap after the preceding
+  row was drained and latched, only in the nine drawing frames. About
+  32.4 ms extra per drawing frame approaches the previously exercised
+  ~62 ms cadence, with no change to the 48 cleaning frames, I2S register
+  settings, latch delays, LUT, PMIC configuration or 4 s scan deadline.
+  This is a fixed diagnostic, not a new qualified waveform.
+
+The serial log now includes each of the nine drawing-frame times after
+shutdown. Host tests check the DMA-bound first row of every frame,
+including all eight bands and the final discharge, for both grayscale
+variants. These tests do not establish physical pad timing or actual
+rail voltages. Stop on any failure or uncertain shutdown. Record both
+visual results and logs. A fresh reboot and explicit arming are required
+for each test; no automatic repeat.
+
 ### One-row GPIO pulse probe
 
 Build with `bash build-prepared-row-check.sh clock-probe` and flash

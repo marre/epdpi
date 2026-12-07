@@ -1453,6 +1453,8 @@ mod tests {
         preparations: usize,
         #[cfg(feature = "inkplate-mono-dry")]
         packed_rows: usize,
+        #[cfg(feature = "inkplate-direct-image-powered")]
+        frame_samples: Vec<[u8; INKPLATE5V2_ROW_BYTES]>,
         prepared: bool,
         released: bool,
         fail_send: bool,
@@ -1491,6 +1493,10 @@ mod tests {
         }
         #[cfg(feature = "inkplate-mono-dry")]
         fn stage_packed_row(&mut self, _row: &PackedMonoRow) -> Result<(), Self::Error> {
+            #[cfg(feature = "inkplate-direct-image-powered")]
+            if self.transmissions.is_multiple_of(INKPLATE5V2_ROWS) {
+                self.frame_samples.push(*_row.as_bytes());
+            }
             self.packed_rows += 1;
             self.prepared = true;
             Ok(())
@@ -1965,19 +1971,59 @@ mod tests {
     #[cfg(feature = "inkplate-direct-image-powered")]
     #[test]
     fn direct_uniform_bands_complete_58_frames_and_release_power() {
+        use epdpi::{Ed052tc4, EpdPanel};
+        // Check the actual DMA-bound row sampled at the beginning of every
+        // frame, not just the generator or the count of accepted rows.
+        for paced in [false, true] {
+            let mut bus = bus();
+            let check = if paced { bus.check_direct_bands_paced() } else { bus.check_direct_bands_powered() };
+            check.shutdown.unwrap();
+            let timing = check.scan.unwrap();
+            assert_eq!(timing.passes, 58);
+            assert_eq!(timing.row_timing.rows, 0);
+            assert_eq!(bus.tx.transmissions, 58 * INKPLATE5V2_ROWS);
+            assert_eq!(bus.tx.frame_samples.len(), 58);
+            let mut frame = 0;
+            for &(code, repeat) in Ed052tc4::CLEAR_SEQUENCE {
+                for _ in 0..repeat {
+                    assert_eq!(&bus.tx.frame_samples[frame][..320], &[code as u8 * 0x55; 320]);
+                    frame += 1;
+                }
+            }
+            assert_eq!(frame, 48);
+            for phase in 0..9 {
+                let row = &bus.tx.frame_samples[48 + phase];
+                // Eight 40-byte uniform bands, reversed by board packing.
+                // A uniform byte is invariant under the within-word swap.
+                for (band, bytes) in row[..320].chunks_exact(40).enumerate() {
+                    let shade = 7 - band;
+                    let code = Ed052tc4::WAVEFORM_LUT[shade * 2 * 9 + phase];
+                    assert_eq!(bytes, &[code * 0x55; 40]);
+                }
+                assert_eq!(&row[320..], &[0; 16]);
+            }
+            assert_eq!(&bus.tx.frame_samples[57][..320], &[0xff; 320]);
+            assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
+            assert!(bus.tx.released);
+            assert!(matches!(bus.check_direct_bands_powered().scan, Err(Inkplate5v2BusError::Faulted)));
+            let (_, power, _) = bus.release();
+            let (i2c, _) = power.release();
+            assert_eq!(i2c.pmic_enable, 0);
+        }
+
         let mut bus = bus();
-        let check = bus.check_direct_bands_powered();
+        let check = bus.check_direct_mono_bands();
         check.shutdown.unwrap();
-        let timing = check.scan.unwrap();
-        assert_eq!(timing.passes, 58);
-        assert_eq!(timing.row_timing.rows, 0);
-        assert_eq!(bus.tx.transmissions, 58 * INKPLATE5V2_ROWS);
+        assert_eq!(check.scan.unwrap().passes, 53);
+        assert_eq!(bus.tx.transmissions, 53 * INKPLATE5V2_ROWS);
+        for (frame, white) in [(48, 0xff), (49, 0xff), (50, 0xff), (51, 0xaa)] {
+            for (band, bytes) in bus.tx.frame_samples[frame][..320].chunks_exact(40).enumerate() {
+                assert_eq!(bytes, &[if band % 2 == 0 { white } else { 0x55 }; 40]);
+            }
+        }
+        assert_eq!(&bus.tx.frame_samples[52][..320], &[0; 320]);
         assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
         assert!(bus.tx.released);
-        assert!(matches!(bus.check_direct_bands_powered().scan, Err(Inkplate5v2BusError::Faulted)));
-        let (_, power, _) = bus.release();
-        let (i2c, _) = power.release();
-        assert_eq!(i2c.pmic_enable, 0);
     }
 
     #[cfg(feature = "inkplate-direct-clear-powered")]

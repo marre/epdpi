@@ -469,7 +469,7 @@ fn main() -> ! {
 
         #[cfg(feature = "direct-image-powered")]
         #[derive(Clone, Copy, Debug)]
-        enum DirectImage { Clear, Grayscale, Christmas, Bands }
+        enum DirectImage { Clear, Grayscale, Christmas, Bands, BandsPaced, MonoBands }
         #[cfg(feature = "direct-image-powered")]
         let direct_image = {
             let commands = [
@@ -477,6 +477,8 @@ fn main() -> ! {
                 ("ARM DIRECT GRAYSCALE", DirectImage::Grayscale),
                 ("ARM DIRECT CHRISTMAS", DirectImage::Christmas),
                 ("ARM DIRECT BANDS", DirectImage::Bands),
+                ("ARM DIRECT BANDS PACED", DirectImage::BandsPaced),
+                ("ARM DIRECT MONO BANDS", DirectImage::MonoBands),
             ];
             let Some(image) = wait_for_arm(&mut arming_uart, &commands) else {
                 esp_println::println!("Arming cancelled. No bias request. Halted.");
@@ -791,6 +793,8 @@ fn main() -> ! {
                     DirectImage::Grayscale => bus.check_direct_grayscale_powered(false),
                     DirectImage::Christmas => bus.check_direct_grayscale_powered(true),
                     DirectImage::Bands => bus.check_direct_bands_powered(),
+                    DirectImage::BandsPaced => bus.check_direct_bands_paced(),
+                    DirectImage::MonoBands => bus.check_direct_mono_bands(),
                     DirectImage::Clear => bus.check_direct_clear_powered(),
                 };
                 (check.scan, check.shutdown)
@@ -821,13 +825,20 @@ fn main() -> ! {
             let awake_off_verified = !cfg!(feature = "direct-clear-powered")
                 || bus.power().pmic_fault_snapshot().awake_off_verified;
             #[cfg(feature = "direct-image-powered")]
-            let expected_passes = if !matches!(direct_image, DirectImage::Clear) { 58 } else { 49 };
+            let expected_passes = match direct_image {
+                DirectImage::Clear => 49,
+                DirectImage::MonoBands => 53,
+                _ => 58,
+            };
             #[cfg(not(feature = "direct-image-powered"))]
             let expected_passes = 49;
             match (result, final_snapshot) {
                 (Ok(timing), Ok(snapshot)) if !snapshot.pgood_pin_high() && !snapshot.clock_enabled()
                     && awake_off_verified && (!cfg!(feature = "direct-clear-dry") || timing.passes == expected_passes) => {
                     let row = &timing.row_timing;
+                    if timing.gray_phase_us.iter().any(|&us| us != 0) {
+                        esp_println::println!("Grayscale phase durations (us): {:?}", timing.gray_phase_us);
+                    }
                     if row.rows == 0 {
                         esp_println::println!("Row timing: {} samples (instrumentation disabled).", row.rows);
                     } else {
@@ -856,7 +867,11 @@ fn main() -> ! {
                     let (kind, status) = ("direct clear powered", "awake PMIC off and shutdown verified");
                     #[cfg(feature = "direct-image-powered")]
                     let (kind, status) = (
-                        if !matches!(direct_image, DirectImage::Clear) { "direct grayscale powered" } else { "direct clear powered" },
+                        match direct_image {
+                            DirectImage::Clear => "direct clear powered",
+                            DirectImage::MonoBands => "direct monochrome bands powered",
+                            _ => "direct grayscale powered",
+                        },
                         "awake PMIC off and shutdown verified",
                     );
                     #[cfg(not(any(feature = "mono-first-refresh", feature = "direct-clear-powered")))]

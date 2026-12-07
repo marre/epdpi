@@ -35,6 +35,7 @@ use epdpi_esp::inkplate5v2_power::PmicSnapshot;
 
 #[cfg(any(
     all(feature = "library-refresh", feature = "mono-dry-check"),
+    all(feature = "direct-clear-dry", any(feature = "mono-first-refresh", feature = "comparison-refresh", feature = "clock-probe")),
     all(feature = "clock-probe", any(
         feature = "mono-dry-check", feature = "comparison-refresh", feature = "library-refresh",
     )),
@@ -237,6 +238,8 @@ fn main() -> ! {
             "EPDPI FRAMEBUFFER CHRISTMAS EXAMPLE"
         } else if cfg!(feature = "mono-first-refresh") {
             "EXPERIMENTAL ONE-SHOT PANEL REFRESH"
+        } else if cfg!(feature = "direct-clear-dry") {
+            "DIRECT I2S CLEAR DRY RUN, 49 PASSES; LOGIC SUPPLY ONLY; OE OFF"
         } else if cfg!(feature = "mono-dry-check") {
             "MONOCHROME DRY RUN, 53 PASSES; LOGIC SUPPLY ONLY; OE OFF"
         } else {
@@ -502,6 +505,8 @@ fn main() -> ! {
             let timeout = {
                 let (command, timeout) = if cfg!(feature = "library-refresh") {
                     ("ARM LIBRARY CHRISTMAS", Duration::from_secs(10))
+                } else if cfg!(feature = "direct-clear-dry") {
+                    ("ARM DIRECT CLEAR DRY", Duration::from_secs(10))
                 } else if cfg!(feature = "mono-dry-check") {
                     ("ARM MONO DRY RUN", Duration::from_secs(30))
                 } else {
@@ -567,6 +572,8 @@ fn main() -> ! {
             }
         };
         let tx = Inkplate5v2Tx::new(peripherals.I2S1, peripherals.DMA_I2S1, tx_buffer, pixel_pins);
+        #[cfg(feature = "direct-clear-dry")]
+        let tx = tx.with_reference_row();
         #[cfg(feature = "clock-probe")]
         let tx = match probe_mode {
             clock_probe::ProbeMode::Ws => tx.with_clock_probe_inputs(),
@@ -730,7 +737,9 @@ fn main() -> ! {
                 let check = bus.check_mono_pattern(pattern);
                 (check.scan, check.shutdown)
             };
-            #[cfg(not(feature = "mono-first-refresh"))]
+            #[cfg(feature = "direct-clear-dry")]
+            let result = bus.check_direct_clear_dry();
+            #[cfg(not(any(feature = "mono-first-refresh", feature = "direct-clear-dry")))]
             let result = bus.check_mono_dry();
             let final_snapshot = bus.inspect();
             watchdog.disable();
@@ -771,7 +780,7 @@ fn main() -> ! {
                         (kind, "shutdown verified")
                     };
                     #[cfg(not(feature = "mono-first-refresh"))]
-                    let (kind, status) = ("monochrome dry", "bias never requested; shutdown verified");
+                    let (kind, status) = (if cfg!(feature = "direct-clear-dry") { "direct clear dry" } else { "monochrome dry" }, "bias never requested; shutdown verified");
                     esp_println::println!(
                         "PASS: {} {kind} passes; min/max={} / {} us; scan={} us; {status}.",
                         timing.passes, timing.min_pass_us, timing.max_pass_us, timing.scan_us,
@@ -826,7 +835,7 @@ fn main() -> ! {
                     let pattern = patterns[index % patterns.len()];
                     let expected_d0 = if pattern & 1 != 0 { 320 } else { 0 };
                     let expected_d1 = if pattern & 2 != 0 { 320 } else { 0 };
-                    if cl != 336 || d0 != expected_d0 || d1 != expected_d1 || le != 1 {
+                    if cl != 336 || sph != 320 || d0 != expected_d0 || d1 != expected_d1 || le != 1 {
                         mismatches += 1;
                         if first_mismatch.is_none() {
                             first_mismatch = Some((index, counts));

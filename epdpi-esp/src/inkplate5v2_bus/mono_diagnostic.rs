@@ -112,6 +112,13 @@ fn passes(pattern: MonoPattern) -> impl Iterator<Item = (Pass, usize)> {
         .chain(tail.iter().copied())
 }
 
+#[cfg(feature = "inkplate-direct-clear-dry")]
+fn clear_passes() -> impl Iterator<Item = (Pass, usize)> {
+    Ed052tc4::CLEAR_SEQUENCE.iter()
+        .map(|&(code, repeat)| (Pass::Uniform(code as u8 * 0x55), repeat))
+        .chain(core::iter::once((Pass::Uniform(Ed052tc4::POST_REFRESH_CODE as u8 * 0x55), 1)))
+}
+
 impl Pass {
     fn row(self, pattern: MonoPattern, y: usize) -> Row {
         let mut row = [0; INKPLATE5V2_ROW_BYTES];
@@ -267,6 +274,24 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         shutdown.and(result)
     }
 
+    /// Exercise exactly the normal library clear waveform, without bias,
+    /// OE, PCNT or per-row timing. The caller must arm a one-shot watchdog.
+    #[cfg(feature = "inkplate-direct-clear-dry")]
+    pub fn check_direct_clear_dry(&mut self) -> ScanResult<I2C::Error, P::Error, TX::Error> {
+        if self.faulted {
+            return Err(Inkplate5v2BusError::Faulted);
+        }
+        self.logic_clear_dry = true;
+        self.release_sph_on_eof = true;
+        self.mono_row_timing = MonoRowTiming::default();
+        let result = self.prepare_logic_row_diagnostic().and_then(|()| {
+            self.scan_passes(false, MonoPattern::Checkerboard, clear_passes())
+        });
+        let shutdown = self.shutdown_panel();
+        self.faulted = true;
+        shutdown.and(result)
+    }
+
     fn run_mono_dry(&mut self) -> ScanResult<I2C::Error, P::Error, TX::Error> {
         self.prepare_logic_row_diagnostic()?;
         self.scan_mono(false, MonoPattern::Checkerboard)
@@ -322,6 +347,10 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     }
 
     fn scan_mono(&mut self, powered: bool, pattern: MonoPattern) -> ScanResult<I2C::Error, P::Error, TX::Error> {
+        self.scan_passes(powered, pattern, passes(pattern))
+    }
+
+    fn scan_passes(&mut self, powered: bool, pattern: MonoPattern, sequence: impl Iterator<Item = (Pass, usize)>) -> ScanResult<I2C::Error, P::Error, TX::Error> {
         let started = self.power.now_us();
         let mut timing = MonoDryTiming {
             passes: 0,
@@ -330,7 +359,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             scan_us: 0,
             row_timing: MonoRowTiming::default(),
         };
-        for (pass, repeat) in passes(pattern) {
+        for (pass, repeat) in sequence {
             let varies_by_row = match pass {
                 Pass::Uniform(_) => false,
                 Pass::Draw { .. } => pattern == MonoPattern::Departures,

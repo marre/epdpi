@@ -330,7 +330,9 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
         }
         #[cfg(feature = "inkplate-clock-probe")]
         if self.reference_row {
-            return self.tx.send_reference_row(before_start, on_dma_eof);
+            self.tx.send_reference_row(before_start, on_dma_eof)?;
+            on_idle();
+            return Ok(());
         }
         #[cfg(not(feature = "inkplate-direct-i2s"))]
         { self.tx.send_prepared_with_start(before_start, on_dma_eof, on_idle) }
@@ -435,6 +437,8 @@ pub struct Inkplate5v2Bus<TX, I2C, DELAY, P> {
     mono_row_timing: MonoRowTiming,
     #[cfg(feature = "inkplate-mono-dry")]
     mono_row_stamps: [u64; 5],
+    #[cfg(feature = "inkplate-direct-clear-dry")]
+    logic_clear_dry: bool,
 }
 
 impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
@@ -468,6 +472,8 @@ impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
             mono_row_timing: MonoRowTiming::default(),
             #[cfg(feature = "inkplate-mono-dry")]
             mono_row_stamps: [0; 5],
+            #[cfg(feature = "inkplate-direct-clear-dry")]
+            logic_clear_dry: false,
         }
     }
 
@@ -498,6 +504,8 @@ impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
 
     #[cfg(feature = "inkplate-mono-dry")]
     fn profile_diagnostic_rows(&self) -> bool {
+        #[cfg(feature = "inkplate-direct-clear-dry")]
+        if self.logic_clear_dry { return false; }
         #[cfg(feature = "inkplate-full-refresh")]
         { self.scan_deadline_us.is_none() }
         #[cfg(not(feature = "inkplate-full-refresh"))]
@@ -1859,6 +1867,39 @@ mod tests {
             }
             if (address, register) == (0x48, 1) {
                 assert!(matches!(value, 0 | 0x20));
+            }
+        }
+    }
+
+    #[cfg(feature = "inkplate-direct-clear-dry")]
+    #[test]
+    fn direct_clear_dry_matches_clear_frame_count_and_fails_closed() {
+        for fail_after in [None, Some(720), Some(35_279)] {
+            let mut bus = bus().with_eof_source_start();
+            bus.tx.fail_after = fail_after;
+            let result = bus.check_direct_clear_dry();
+            assert_eq!(bus.tx.transmissions, fail_after.unwrap_or(49 * INKPLATE5V2_ROWS));
+            if fail_after.is_some() {
+                assert!(matches!(result, Err(Inkplate5v2BusError::Dma(BusFault))));
+            } else {
+                let timing = result.unwrap();
+                assert_eq!(timing.passes, 49);
+                assert_eq!(timing.row_timing.rows, 0);
+            }
+            assert!(matches!(bus.check_direct_clear_dry(), Err(Inkplate5v2BusError::Faulted)));
+            let snapshot = bus.inspect().unwrap();
+            assert!(!snapshot.clock_enabled() && !snapshot.pgood_pin_high());
+            let (tx, power, pins) = bus.release();
+            assert!(tx.released && pins.ckv.released && pins.sph.released && pins.le.released);
+            let (i2c, _) = power.release();
+            assert_eq!(i2c.pmic_enable, 0);
+            for &(address, register, value) in &i2c.writes {
+                if (address, register) == (0x20, 2) {
+                    assert_eq!(value & 0x33, 0);
+                }
+                if (address, register) == (0x48, 1) {
+                    assert!(matches!(value, 0 | 0x20));
+                }
             }
         }
     }

@@ -199,6 +199,28 @@ window. Register readback and pad counts are necessary but do not prove
 electrical equivalence at the panel. Do not energize the display using
 this transport until the logic-only results have been reviewed.
 
+### Uninstrumented direct clear, logic only
+
+Hardware run eb516bf: 720/720 rows, zero count mismatches, SPH-low
+320/320, 45,872 us including PCNT sampling and settle. Final PGOOD low,
+clock gate off. This is ESP32 pad evidence, not a physical voltage or
+panel-side signal measurement.
+
+The next diagnostic uses the same automatic-stop direct I2S profile,
+with BCK routed to CL and SPH released at DMA EOF. It sends the 48
+conditioning frames from ED052TC4::CLEAR_SEQUENCE plus the normal
+discharge frame (49 frames, 35,280 rows) without requesting bias or OE.
+There is no PCNT capture or per-row timing; only frame boundary timing.
+The HAL remains unpatched. The general powered refresh restriction
+remains in force.
+
+Build `bash build-prepared-row-check.sh direct-clear-dry` and flash
+`target/inkplate5v2-direct-clear-dry.elf` after CI passes. Enter
+`ARM DIRECT CLEAR DRY` once. Expect 49 passes, zero row timing samples,
+and verified shutdown. The panel image should not change. This is
+a timing measurement and a multi-frame transport test, not a powered
+clear. A failure is not permission to retry with bias enabled.
+
 ### One-row GPIO pulse probe
 
 Build with `bash build-prepared-row-check.sh clock-probe` and flash

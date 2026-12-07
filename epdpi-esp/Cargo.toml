@@ -44,6 +44,8 @@ inkplate-direct-i2s = ["inkplate-clock-probe"]
 inkplate-direct-i2s-fast = ["inkplate-direct-i2s"]
 # Logic-only A/B test of automatic transmitter stop after the FIFO drains.
 inkplate-direct-i2s-stop = ["inkplate-direct-i2s-fast"]
+# Full clear waveform without panel bias or PCNT/row timing instrumentation.
+inkplate-direct-clear-dry = ["inkplate-direct-i2s-stop", "inkplate-mono-dry"]
 inkplate-mono-dry = ["inkplate-prepared-start"]
 inkplate-mono-refresh = ["inkplate-mono-dry", "inkplate-bias-diagnostic"]
 inkplate-full-refresh = ["inkplate-prepared-start", "inkplate-bias-diagnostic"]

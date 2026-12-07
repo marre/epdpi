@@ -256,6 +256,49 @@ readbacks and visible success cannot verify actual rail voltages or
 panel-side signal integrity. On any failure, stop testing, preserve
 the log and disconnect power if shutdown is uncertain.
 
+Hardware run ce9cf5c: PASS, 49 powered passes, frame min/max
+27,879/28,114 us, total scan 1,657,356 us, zero row timing samples,
+awake PMIC off and shutdown verified. A subsequent clear of the
+Christmas image removed all visible traces. The operator perceived
+slower flashes and possibly a slightly greyer white than Soldered.
+Absolute whiteness remains unquantified. Soldered's earlier uniform
+scan measured about 17.45 ms per frame, against 28 ms here.
+
+### Direct eight-shade image and optional timing breakdown
+
+The dedicated `direct-image-powered` build adds two explicitly armed
+fixed images, using the existing eight-shade LUT and the same direct
+auto-stop sender, 4 s scan deadline and verified bias shutdown. It
+does not unlock the general display API. Build and flash after CI and
+review pass:
+
+```sh
+bash build-prepared-row-check.sh direct-image-powered
+espflash flash --monitor target/inkplate5v2-direct-image-powered.elf
+```
+
+Per boot choose exactly one command:
+
+| Command | Expected frames |
+| --- | ---: |
+| `ARM DIRECT GRAYSCALE` | 58 |
+| `ARM DIRECT CHRISTMAS` | 58 |
+| `ARM DIRECT CLEAR POWERED` | 49 |
+
+First inspect the departure board and its eight-shade ramp, then
+reboot and clear without reflashing. Stop on any failure or uncertain
+shutdown. No automatic retries.
+
+The separate `direct-clear-dry` build now also accepts
+`ARM DIRECT PROFILE DRY`. This runs the same 49-frame sequence without
+bias, but records CPU-observed stage, prime, TX, reclaim and latch
+times for 35,280 rows. The normal `ARM DIRECT CLEAR DRY` remains
+uninstrumented. The profile includes timestamp overhead and must not
+be interpreted as physical pin timing. It is intended to identify the
+largest software costs before changing clock or gate timing. The
+nominal 16 MHz clock takes 21 us for 336 samples, about 15.12 ms of
+wire time per frame; the actual pin frequency is not measured.
+
 ### One-row GPIO pulse probe
 
 Build with `bash build-prepared-row-check.sh clock-probe` and flash

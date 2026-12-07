@@ -48,6 +48,8 @@ inkplate-direct-i2s-stop = ["inkplate-direct-i2s-fast"]
 inkplate-direct-clear-dry = ["inkplate-direct-i2s-stop", "inkplate-mono-dry"]
 # Explicit one-shot clear only; the general powered display API stays locked.
 inkplate-direct-clear-powered = ["inkplate-direct-clear-dry", "inkplate-bias-diagnostic"]
+# Fixed eight-shade images only; general EpdParallelBus power remains locked.
+inkplate-direct-image-powered = ["inkplate-direct-clear-powered"]
 inkplate-mono-dry = ["inkplate-prepared-start"]
 inkplate-mono-refresh = ["inkplate-mono-dry", "inkplate-bias-diagnostic"]
 inkplate-full-refresh = ["inkplate-prepared-start", "inkplate-bias-diagnostic"]

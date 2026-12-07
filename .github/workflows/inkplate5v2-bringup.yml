@@ -106,6 +106,11 @@ jobs:
       - name: Build unpatched one-shot powered direct clear
         working-directory: firmware/inkplate5v2-bringup
         run: bash build-prepared-row-check.sh direct-clear-powered
+      - name: Test fixed direct eight-shade images and failure cleanup
+        run: cargo +stable test -p epdpi-esp --features inkplate-direct-image-powered
+      - name: Build unpatched one-shot direct image diagnostic
+        working-directory: firmware/inkplate5v2-bringup
+        run: bash build-prepared-row-check.sh direct-image-powered
       - name: Test full monochrome dry waveform and shutdown
         run: cargo +stable test -p epdpi-esp --features inkplate-mono-dry
       - name: Build opt-in monochrome dry diagnostic

@@ -278,10 +278,23 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     /// OE, PCNT or per-row timing. The caller must arm a one-shot watchdog.
     #[cfg(feature = "inkplate-direct-clear-dry")]
     pub fn check_direct_clear_dry(&mut self) -> ScanResult<I2C::Error, P::Error, TX::Error> {
+        self.run_direct_clear_dry(false)
+    }
+
+    /// The same logic-only clearing sequence, with CPU phase timestamps.
+    /// No PCNT sampling or panel bias. Use only for locating overhead,
+    /// not as the baseline for uninstrumented timing.
+    #[cfg(feature = "inkplate-direct-clear-dry")]
+    pub fn check_direct_clear_profile(&mut self) -> ScanResult<I2C::Error, P::Error, TX::Error> {
+        self.run_direct_clear_dry(true)
+    }
+
+    #[cfg(feature = "inkplate-direct-clear-dry")]
+    fn run_direct_clear_dry(&mut self, profile: bool) -> ScanResult<I2C::Error, P::Error, TX::Error> {
         if self.faulted {
             return Err(Inkplate5v2BusError::Faulted);
         }
-        self.direct_clear_uninstrumented = true;
+        self.direct_clear_uninstrumented = !profile;
         self.release_sph_on_eof = true;
         self.mono_row_timing = MonoRowTiming::default();
         let result = self.prepare_logic_row_diagnostic().and_then(|()| {
@@ -297,6 +310,20 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     /// active; both the scan and the verified shutdown are reported.
     #[cfg(feature = "inkplate-direct-clear-powered")]
     pub fn check_direct_clear_powered(&mut self) -> MonoRefreshCheck<I2C::Error, P::Error, TX::Error> {
+        self.run_direct_powered(MonoPattern::Checkerboard, clear_passes())
+    }
+
+    /// Show a fixed eight-shade image with the same direct transport.
+    /// General framebuffer refresh and arbitrary waveform access remain
+    /// locked. The caller must obtain explicit arming and run a watchdog.
+    #[cfg(feature = "inkplate-direct-image-powered")]
+    pub fn check_direct_grayscale_powered(&mut self, christmas: bool) -> MonoRefreshCheck<I2C::Error, P::Error, TX::Error> {
+        let pattern = if christmas { MonoPattern::Christmas } else { MonoPattern::Grayscale };
+        self.run_direct_powered(pattern, passes(pattern))
+    }
+
+    #[cfg(feature = "inkplate-direct-clear-powered")]
+    fn run_direct_powered(&mut self, pattern: MonoPattern, sequence: impl Iterator<Item = (Pass, usize)>) -> MonoRefreshCheck<I2C::Error, P::Error, TX::Error> {
         if self.faulted {
             return MonoRefreshCheck {
                 scan: Err(Inkplate5v2BusError::Faulted),
@@ -307,7 +334,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         self.release_sph_on_eof = true;
         self.mono_row_timing = MonoRowTiming::default();
         let scan = self.prepare_powered_refresh().and_then(|()| {
-            self.scan_passes(true, MonoPattern::Checkerboard, clear_passes())
+            self.scan_passes(true, pattern, sequence)
         });
         let shutdown = if self.power.state() == super::PowerState::Uninitialized {
             Ok(())

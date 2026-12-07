@@ -238,6 +238,8 @@ fn main() -> ! {
             "EPDPI FRAMEBUFFER CHRISTMAS EXAMPLE"
         } else if cfg!(feature = "mono-first-refresh") {
             "EXPERIMENTAL ONE-SHOT PANEL REFRESH"
+        } else if cfg!(feature = "direct-image-powered") {
+            "EXPERIMENTAL ONE-SHOT DIRECT I2S EIGHT-SHADE IMAGE OR CLEAR"
         } else if cfg!(feature = "direct-clear-powered") {
             "EXPERIMENTAL ONE-SHOT DIRECT I2S POWERED CLEAR; 49 PASSES"
         } else if cfg!(feature = "direct-clear-dry") {
@@ -451,6 +453,36 @@ fn main() -> ! {
             choice
         };
 
+        #[cfg(all(feature = "direct-clear-dry", not(feature = "direct-clear-powered")))]
+        let profile_direct = {
+            let commands = [
+                ("ARM DIRECT CLEAR DRY", false),
+                ("ARM DIRECT PROFILE DRY", true),
+            ];
+            let Some(profile) = wait_for_arm(&mut arming_uart, &commands) else {
+                esp_println::println!("Arming cancelled. No bias request. Halted.");
+                halt();
+            };
+            esp_println::println!("Starting logic-only direct clear; row profiling={profile}.");
+            profile
+        };
+
+        #[cfg(feature = "direct-image-powered")]
+        let direct_image = {
+            // None = clear, Some(false) = departure/gray ramp, Some(true) = Christmas.
+            let commands = [
+                ("ARM DIRECT CLEAR POWERED", None),
+                ("ARM DIRECT GRAYSCALE", Some(false)),
+                ("ARM DIRECT CHRISTMAS", Some(true)),
+            ];
+            let Some(image) = wait_for_arm(&mut arming_uart, &commands) else {
+                esp_println::println!("Arming cancelled. No bias request. Halted.");
+                halt();
+            };
+            esp_println::println!("Starting explicitly armed one-shot direct operation: {image:?}.");
+            image
+        };
+
         #[cfg(feature = "comparison-refresh")]
         let mut comparison_psram = esp_hal::psram::Psram::new(peripherals.PSRAM, Default::default());
 
@@ -503,14 +535,16 @@ fn main() -> ! {
             };
             #[cfg(all(not(feature = "comparison-refresh"), feature = "mono-first-refresh"))]
             let timeout = Duration::from_secs(8);
-            #[cfg(not(any(feature = "comparison-refresh", feature = "mono-first-refresh", feature = "clock-probe")))]
+            #[cfg(all(feature = "direct-clear-dry", not(feature = "direct-clear-powered")))]
+            let timeout = Duration::from_secs(10);
+            #[cfg(feature = "direct-image-powered")]
+            let timeout = Duration::from_secs(8);
+            #[cfg(not(any(feature = "comparison-refresh", feature = "mono-first-refresh", feature = "clock-probe", feature = "direct-image-powered", all(feature = "direct-clear-dry", not(feature = "direct-clear-powered")))))]
             let timeout = {
                 let (command, timeout) = if cfg!(feature = "library-refresh") {
                     ("ARM LIBRARY CHRISTMAS", Duration::from_secs(10))
                 } else if cfg!(feature = "direct-clear-powered") {
                     ("ARM DIRECT CLEAR POWERED", Duration::from_secs(8))
-                } else if cfg!(feature = "direct-clear-dry") {
-                    ("ARM DIRECT CLEAR DRY", Duration::from_secs(10))
                 } else if cfg!(feature = "mono-dry-check") {
                     ("ARM MONO DRY RUN", Duration::from_secs(30))
                 } else {
@@ -743,13 +777,25 @@ fn main() -> ! {
                 let check = bus.check_mono_pattern(pattern);
                 (check.scan, check.shutdown)
             };
-            #[cfg(feature = "direct-clear-powered")]
+            #[cfg(all(feature = "direct-clear-powered", not(feature = "direct-image-powered")))]
             let (result, shutdown) = {
                 let check = bus.check_direct_clear_powered();
                 (check.scan, check.shutdown)
             };
+            #[cfg(feature = "direct-image-powered")]
+            let (result, shutdown) = {
+                let check = match direct_image {
+                    Some(christmas) => bus.check_direct_grayscale_powered(christmas),
+                    None => bus.check_direct_clear_powered(),
+                };
+                (check.scan, check.shutdown)
+            };
             #[cfg(all(feature = "direct-clear-dry", not(feature = "direct-clear-powered")))]
-            let result = bus.check_direct_clear_dry();
+            let result = if profile_direct {
+                bus.check_direct_clear_profile()
+            } else {
+                bus.check_direct_clear_dry()
+            };
             #[cfg(not(any(feature = "mono-first-refresh", feature = "direct-clear-dry")))]
             let result = bus.check_mono_dry();
             let final_snapshot = bus.inspect();
@@ -769,11 +815,15 @@ fn main() -> ! {
             }
             let awake_off_verified = !cfg!(feature = "direct-clear-powered")
                 || bus.power().pmic_fault_snapshot().awake_off_verified;
+            #[cfg(feature = "direct-image-powered")]
+            let expected_passes = if direct_image.is_some() { 58 } else { 49 };
+            #[cfg(not(feature = "direct-image-powered"))]
+            let expected_passes = 49;
             match (result, final_snapshot) {
                 (Ok(timing), Ok(snapshot)) if !snapshot.pgood_pin_high() && !snapshot.clock_enabled()
-                    && awake_off_verified && (!cfg!(feature = "direct-clear-powered") || timing.passes == 49) => {
+                    && awake_off_verified && (!cfg!(feature = "direct-clear-dry") || timing.passes == expected_passes) => {
                     let row = &timing.row_timing;
-                    if cfg!(feature = "direct-clear-dry") {
+                    if row.rows == 0 {
                         esp_println::println!("Row timing: {} samples (instrumentation disabled).", row.rows);
                     } else {
                         esp_println::println!("Row timing: {} samples; total/max in us", row.rows);
@@ -797,8 +847,13 @@ fn main() -> ! {
                         };
                         (kind, "shutdown verified")
                     };
-                    #[cfg(feature = "direct-clear-powered")]
+                    #[cfg(all(feature = "direct-clear-powered", not(feature = "direct-image-powered")))]
                     let (kind, status) = ("direct clear powered", "awake PMIC off and shutdown verified");
+                    #[cfg(feature = "direct-image-powered")]
+                    let (kind, status) = (
+                        if direct_image.is_some() { "direct grayscale powered" } else { "direct clear powered" },
+                        "awake PMIC off and shutdown verified",
+                    );
                     #[cfg(not(any(feature = "mono-first-refresh", feature = "direct-clear-powered")))]
                     let (kind, status) = (if cfg!(feature = "direct-clear-dry") { "direct clear dry" } else { "monochrome dry" }, "bias never requested; shutdown verified");
                     esp_println::println!(

@@ -1910,6 +1910,58 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "inkplate-direct-clear-dry")]
+    #[test]
+    fn direct_clear_profile_samples_every_row_and_never_requests_bias() {
+        let mut bus = bus();
+        let timing = bus.check_direct_clear_profile().unwrap();
+        assert_eq!(timing.passes, 49);
+        assert_eq!(timing.row_timing.rows, 49 * INKPLATE5V2_ROWS);
+        assert_eq!(bus.tx.transmissions, timing.row_timing.rows);
+        assert!(bus.tx.released);
+        assert!(matches!(bus.check_direct_clear_profile(), Err(Inkplate5v2BusError::Faulted)));
+        let (_, power, _) = bus.release();
+        let (i2c, _) = power.release();
+        assert_eq!(i2c.pmic_enable, 0);
+        for &(address, register, value) in &i2c.writes {
+            if (address, register) == (0x20, 2) {
+                assert_eq!(value & 0x33, 0);
+            }
+            if (address, register) == (0x48, 1) {
+                assert!(matches!(value, 0 | 0x20));
+            }
+        }
+    }
+
+    #[cfg(feature = "inkplate-direct-image-powered")]
+    #[test]
+    fn direct_grayscale_images_complete_all_phases_and_fail_closed() {
+        for (christmas, fail_after) in [(false, None), (true, None), (false, Some(48 * INKPLATE5V2_ROWS + 1))] {
+            let mut bus = bus();
+            bus.tx.fail_after = fail_after;
+            assert!(matches!(bus.set_power(true), Err(Inkplate5v2BusError::HardwareNotValidated)));
+            let check = bus.check_direct_grayscale_powered(christmas);
+            check.shutdown.unwrap();
+            assert_eq!(bus.tx.transmissions, fail_after.unwrap_or(58 * INKPLATE5V2_ROWS));
+            if fail_after.is_some() {
+                assert!(matches!(check.scan, Err(Inkplate5v2BusError::Dma(BusFault))));
+            } else {
+                let timing = check.scan.unwrap();
+                assert_eq!(timing.passes, 58);
+                assert_eq!(timing.row_timing.rows, 0);
+            }
+            assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
+            assert!(matches!(bus.check_direct_clear_powered().scan, Err(Inkplate5v2BusError::Faulted)));
+            let snapshot = bus.inspect().unwrap();
+            assert!(!snapshot.clock_enabled() && !snapshot.pgood_pin_high());
+            let (tx, power, pins) = bus.release();
+            assert!(tx.released && pins.ckv.released && pins.sph.released && pins.le.released);
+            let (i2c, _) = power.release();
+            assert_eq!(i2c.pmic_enable, 0);
+            assert_eq!(i2c.regs0[2] & 0x3f, 0);
+        }
+    }
+
     #[cfg(feature = "inkplate-direct-clear-powered")]
     #[test]
     fn direct_powered_clear_is_one_shot_and_shuts_down_even_on_dma_failure() {

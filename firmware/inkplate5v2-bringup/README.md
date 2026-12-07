@@ -181,7 +181,18 @@ It validates CL, D0, D1 and LE counts for every row, reports the
 SPH-low range and checks shutdown. The panel bias and OE remain off;
 no vertical scan start is issued. Counts are at the ESP32 pads and
 do not establish bit order or panel-side signal integrity. Re-run
-`ARM PROBE REFERENCE` on a separate boot to compare the idle-wait change.
+ `ARM PROBE REFERENCE` on a separate boot to compare the idle-wait change.
+
+Hardware run fa68fa8: all 32 rows passed all data/clock/latch count
+checks; SPH-low min/max=320/320; shutdown verified. The follow-up
+adds `ARM PROBE FRAME` to the same direct-stop-probe image.
+It performs the ordinary vertical frame start, exactly 720 rows of
+the same alternating patterns, frame settle, SPV return to low and
+logic-ready verification before shutdown. PMIC bias and OE remain
+off. PCNT counts are checked per row; the summary prints the first
+four rows, the first mismatch if any, the SPH range and elapsed frame
+time including capture overhead. This is not a powered timing
+benchmark. The original 32-row mode is retained.
 
 Compare the results with the vendor probe using the same measurement
 window. Register readback and pad counts are necessary but do not prove

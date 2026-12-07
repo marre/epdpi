@@ -589,10 +589,12 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
     }
 
     /// Set the gate start signal on PCAL6416A Port 0 bit 2.
-    /// The opt-in dry scan also exercises SPV with digital logic power only.
+    /// The opt-in dry scan and direct I2S frame probe exercise SPV with
+    /// digital logic power only.
     pub(crate) async fn set_spv(&mut self, high: bool) -> Result<(), PowerError<I2C::Error>> {
         let output_allowed = self.state == PowerState::On
-            || (cfg!(feature = "inkplate-mono-dry") && self.state == PowerState::LogicReady);
+            || (cfg!(any(feature = "inkplate-mono-dry", feature = "inkplate-direct-i2s-stop"))
+                && self.state == PowerState::LogicReady);
         if !output_allowed {
             return Err(PowerError::InvalidState(self.state));
         }

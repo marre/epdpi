@@ -14,6 +14,8 @@ pub(super) enum ProbeMode {
     Reference,
     #[cfg(feature = "direct-stop-probe")]
     Repeat,
+    #[cfg(feature = "direct-stop-probe")]
+    Frame,
 }
 
 pub(super) struct Capture([Unit<'static>; 5]);

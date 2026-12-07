@@ -714,6 +714,41 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         shutdown.and(result)
     }
 
+    /// Run one complete, bounded 720-row frame with logic supply only.
+    /// OE, GMOD, PWRUP and VCOM stay low. SPV is toggled by the ordinary
+    /// frame sequencer and returned low before verifying logic power.
+    /// The caller must arm the diagnostic and supervise it with a watchdog.
+    /// The returned time includes capture callback overhead and frame settle.
+    #[cfg(feature = "inkplate-direct-i2s-stop")]
+    pub fn check_board_frame_captured(
+        &mut self,
+        data: &[[u8; INKPLATE5V2_ROW_BYTES]; 4],
+        mut after_latch: impl FnMut(usize),
+    ) -> Result<u64, Inkplate5v2BusError<I2C::Error, P::Error, TX::Error>> {
+        if self.faulted {
+            return Err(Inkplate5v2BusError::Faulted);
+        }
+        let result = (|| {
+            self.prepare_logic_row_diagnostic()?;
+            self.power.verify_logic_ready(true).map_err(Inkplate5v2BusError::Power)?;
+            let started = self.power.now_us();
+            self.start_frame_inner()?;
+            for index in 0..INKPLATE5V2_ROWS {
+                self.write_row_inner(&data[index % 4])?;
+                self.next_row_inner()?;
+                after_latch(index);
+            }
+            self.end_frame_inner()?;
+            let elapsed = self.power.now_us().saturating_sub(started);
+            self.power.set_spv(false).map_err(Inkplate5v2BusError::Power)?;
+            self.power.verify_logic_ready(true).map_err(Inkplate5v2BusError::Power)?;
+            Ok(elapsed)
+        })();
+        let shutdown = self.shutdown_panel();
+        self.faulted = true;
+        shutdown.and(result)
+    }
+
     #[cfg(feature = "inkplate-row-diagnostic")]
     async fn check_board_row_with_latch(
         &mut self,
@@ -1744,6 +1779,46 @@ mod tests {
                 .filter_map(|&(address, reg, value)| ((address, reg) == (0x48, 1)).then_some(value))
                 .collect();
             assert_eq!(enable_writes, [0x20, 0]);
+        }
+    }
+
+    #[cfg(feature = "inkplate-direct-i2s-stop")]
+    #[test]
+    fn direct_logic_frame_has_exact_row_count_and_never_requests_bias() {
+        for fail_after in [None, Some(357)] {
+            let mut bus = bus().with_eof_source_start();
+            bus.tx.fail_after = fail_after;
+            let data = [[0; INKPLATE5V2_ROW_BYTES]; 4];
+            let mut captured = 0;
+            let result = bus.check_board_frame_captured(&data, |index| {
+                assert_eq!(index, captured);
+                captured += 1;
+            });
+            assert_eq!(captured, fail_after.unwrap_or(INKPLATE5V2_ROWS));
+            assert_eq!(bus.tx.transmissions, captured);
+            if fail_after.is_some() {
+                assert!(matches!(result, Err(Inkplate5v2BusError::Dma(BusFault))));
+            } else {
+                assert!(result.is_ok());
+            }
+            assert!(matches!(bus.check_board_row(&data[0]), Err(Inkplate5v2BusError::Faulted)));
+            let snapshot = bus.inspect().unwrap();
+            assert!(!snapshot.clock_enabled() && !snapshot.pgood_pin_high());
+            let (tx, power, pins) = bus.release();
+            assert!(tx.released && pins.le.released && pins.ckv.released && pins.sph.released);
+            let (i2c, _) = power.release();
+            assert_eq!(i2c.pmic_enable, 0);
+            let mut spv_high = false;
+            for &(address, register, value) in &i2c.writes {
+                if (address, register) == (0x20, 2) {
+                    assert_eq!(value & 0x33, 0, "OE, GMOD, PWRUP and VCOM stay low");
+                    spv_high |= value & 4 != 0;
+                }
+                if (address, register) == (0x48, 1) {
+                    assert!(matches!(value, 0 | 0x20));
+                }
+            }
+            assert!(spv_high, "vertical scan start was exercised");
         }
     }
 

@@ -251,3 +251,85 @@ pub(crate) fn send<E>(
         }
     }
 }
+
+
+/// The three control edges in Soldered's row sender. The callback owns the
+/// actual pins; this module owns only I2S and its DMA buffer.
+#[cfg(all(feature = "inkplate-direct-clear-dry", not(feature = "inkplate-direct-clear-powered")))]
+#[derive(Clone, Copy)]
+pub(crate) enum VendorEdge {
+    Start,
+    Eof,
+    Latch,
+}
+
+/// Bias-off only. Prepare the immutable uniform row and DMA descriptor once
+/// for all 720 rows of this frame. No automatic stop: match Soldered's
+/// EOF, SPH release, link stop, CKV fall, LE pulse ordering. A bounded
+/// poll and explicit stop on return remain mandatory. Never read or
+/// rewrite the buffer until TX and DMA have been stopped.
+#[cfg(all(feature = "inkplate-direct-clear-dry", not(feature = "inkplate-direct-clear-powered")))]
+#[esp_hal::ram]
+pub(crate) fn vendor_uniform_frame<E>(
+    buffer: &mut DmaTxBuf,
+    mut edge: impl FnMut(VendorEdge) -> Result<(), E>,
+) -> Result<(), BoardRowStartError<I2sTxError, E>> {
+    stop();
+    let regs = I2S1::regs();
+    regs.conf1().modify(|_, w| w.tx_stop_en().clear_bit());
+    let descriptor = buffer.prepare().start as u32 & 0x000f_ffff;
+    // The descriptor is immutable during the frame; LC_CONF below
+    // disables automatic descriptor writeback, as in the vendor driver.
+    fence(Ordering::SeqCst);
+    let result = (|| {
+        for _ in 0..crate::inkplate5v2_bus::INKPLATE5V2_ROWS {
+            regs.out_link().modify(|_, w| w.outlink_stop().set_bit());
+            regs.out_link().modify(|_, w| w.outlink_start().clear_bit());
+            regs.conf().modify(|_, w| w.tx_start().clear_bit());
+            regs.conf().modify(|_, w| w.tx_fifo_reset().set_bit());
+            regs.conf().modify(|_, w| w.tx_fifo_reset().clear_bit());
+            regs.lc_conf().modify(|_, w| w.out_rst().set_bit());
+            regs.lc_conf().modify(|_, w| w.out_rst().clear_bit());
+            regs.conf().modify(|_, w| w.tx_reset().set_bit());
+            regs.conf().modify(|_, w| w.tx_reset().clear_bit());
+            let pending = regs.int_raw().read().bits();
+            regs.int_clr().write(|w| unsafe { w.bits(pending) });
+            regs.lc_conf().write(|w| unsafe {
+                w.bits(0);
+                w.out_data_burst_en().set_bit();
+                w.outdscr_burst_en().set_bit()
+            });
+            regs.out_link().modify(|_, w| unsafe { w.outlink_addr().bits(descriptor) });
+            let started = Instant::now();
+            regs.out_link().modify(|_, w| w.outlink_start().set_bit());
+            edge(VendorEdge::Start).map_err(BoardRowStartError::Control)?;
+            regs.conf().modify(|_, w| w.tx_start().set_bit());
+            'eof: loop {
+                for _ in 0..256 {
+                    let status = regs.int_raw().read();
+                    if status.out_dscr_err().bit_is_set() {
+                        return Err(BoardRowStartError::Dma(I2sTxError::Dma(DmaError::DescriptorError)));
+                    }
+                    if status.out_total_eof().bit_is_set() {
+                        break 'eof;
+                    }
+                }
+                if started.elapsed() >= Duration::from_millis(25) {
+                    return Err(BoardRowStartError::Dma(I2sTxError::TimedOut));
+                }
+            }
+            edge(VendorEdge::Eof).map_err(BoardRowStartError::Control)?;
+            let pending = regs.int_raw().read().bits();
+            regs.int_clr().write(|w| unsafe { w.bits(pending) });
+            regs.out_link().modify(|_, w| w.outlink_stop().set_bit());
+            regs.out_link().modify(|_, w| w.outlink_start().clear_bit());
+            edge(VendorEdge::Latch).map_err(BoardRowStartError::Control)?;
+        }
+        Ok(())
+    })();
+    // Unlike Soldered, stop at the frame boundary before allowing the
+    // caller to change the buffer. This also handles every error path.
+    stop();
+    regs.conf1().modify(|_, w| w.tx_stop_en().set_bit());
+    result
+}

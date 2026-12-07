@@ -461,14 +461,15 @@ fn main() -> ! {
         #[cfg(all(feature = "direct-clear-dry", not(feature = "direct-clear-powered")))]
         let profile_direct = {
             let commands = [
-                ("ARM DIRECT CLEAR DRY", false),
-                ("ARM DIRECT PROFILE DRY", true),
+                ("ARM DIRECT CLEAR DRY", 0u8),
+                ("ARM DIRECT PROFILE DRY", 1u8),
+                ("ARM VENDOR CLEAR DRY", 2u8),
             ];
             let Some(profile) = wait_for_arm(&mut arming_uart, &commands) else {
                 esp_println::println!("Arming cancelled. No bias request. Halted.");
                 halt();
             };
-            esp_println::println!("Starting logic-only direct clear; row profiling={profile}.");
+            esp_println::println!("Starting logic-only direct clear; mode={profile} (0=baseline, 1=profile, 2=vendor scanner).");
             profile
         };
 
@@ -833,10 +834,10 @@ fn main() -> ! {
                 (check.scan, check.shutdown)
             };
             #[cfg(all(feature = "direct-clear-dry", not(feature = "direct-clear-powered")))]
-            let result = if profile_direct {
-                bus.check_direct_clear_profile()
-            } else {
-                bus.check_direct_clear_dry()
+            let result = match profile_direct {
+                1 => bus.check_direct_clear_profile(),
+                2 => bus.check_vendor_clear_dry(),
+                _ => bus.check_direct_clear_dry(),
             };
             #[cfg(not(any(feature = "mono-first-refresh", feature = "direct-clear-dry")))]
             let result = bus.check_mono_dry();

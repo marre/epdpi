@@ -482,6 +482,42 @@ and compare whiteness, ghosts and all other shades. If no improvement,
 obtain vendor/Rust instrumentation rather than add more frames or
 change VCOM.
 
+### Vendor-style uniform scanner (bias off only)
+
+The successful bitmap-clean test on abebdd0 completed 58 frames
+in 3,069,046 us with 23 bitmap cleaning frames at 61,447–61,792 us
+and drawing frames at 61,903–62,186 us. The operator reported a
+beautiful image. Preserve that powered path as the optical baseline.
+
+The separate `ARM VENDOR CLEAR DRY` command builds only in the
+bias-off `direct-clear-dry` configuration. It stages the uniform
+row and prepares the descriptor once per frame, then directly
+loops over 720 rows with vendor automatic TX stop disabled,
+DMA EOF releases SPH, DMA link stop, CKV low, and LE high/low
+without the extra three 1 us waits. The pin handles remain owned
+by the Rust bus. Unlike Soldered, it retains bounded EOF polling,
+descriptor-error checking, stops TX at each frame boundary before
+buffer reuse, and verifies the logic-only rails between frames.
+Existing SPV I2C access and frame-start delays are unchanged.
+The generic GPIO pin calls are retained pending measured timing;
+no fixed GPIO addresses are assumed. No HV or OE request is
+possible through this diagnostic; the scanner is compiled out
+of powered builds. No optical claim is made for this variant.
+
+After CI and review pass, build and run:
+
+```sh
+bash build-prepared-row-check.sh direct-clear-dry
+espflash flash --monitor target/inkplate5v2-direct-clear-dry.elf
+```
+
+Arm `ARM VENDOR CLEAR DRY`. Expect 49 logic-only passes, no
+bias request and verified shutdown. Compare frame duration with
+Soldered's 17.45 ms and the original Rust 27–28 ms. Do not use
+this scanner for powered refresh until its timing and safety
+have been evaluated. In particular, the vendor LE pulse duration
+is not verified against the panel minimum by this test.
+
 ### One-row GPIO pulse probe
 
 Build with `bash build-prepared-row-check.sh clock-probe` and flash

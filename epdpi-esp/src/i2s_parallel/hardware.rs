@@ -231,6 +231,22 @@ impl Esp32I2sTx {
         super::reference_row::send(buffer, before_start, on_eof)
     }
 
+    /// One immutable uniform frame using the vendor EOF/latch path.
+    #[cfg(all(feature = "inkplate-direct-clear-dry", not(feature = "inkplate-direct-clear-powered")))]
+    pub(crate) fn send_vendor_uniform_frame<E>(
+        &mut self,
+        edge: impl FnMut(super::reference_row::VendorEdge) -> Result<(), E>,
+    ) -> Result<(), crate::inkplate5v2_bus::BoardRowStartError<I2sTxError, E>> {
+        use crate::inkplate5v2_bus::BoardRowStartError;
+        if !core::mem::take(&mut self.prepared) {
+            return Err(BoardRowStartError::Dma(I2sTxError::Unprepared));
+        }
+        let Some(buffer) = self.buffer.as_mut() else {
+            return Err(BoardRowStartError::Dma(I2sTxError::Lost));
+        };
+        super::reference_row::vendor_uniform_frame(buffer, edge)
+    }
+
     fn send_prepared_using<StartError, Error>(
         &mut self,
         send: impl FnOnce(Parallel, DmaTxBuf) -> SendResult<StartError>,

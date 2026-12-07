@@ -601,6 +601,84 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     }
 }
 
+// The fast scanner is deliberately compiled out of all powered builds.
+// The concrete board transport retains exclusive ownership of I2S and
+// DMA; the generic pin handles retain ownership of SPH, CKV and LE.
+#[cfg(all(feature = "esp32", feature = "inkplate-direct-clear-dry", not(feature = "inkplate-direct-clear-powered")))]
+impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
+    Inkplate5v2Bus<super::Inkplate5v2Tx, I2C, DELAY, P>
+{
+    /// Bias-off vendor-equivalent uniform scan experiment. No powered
+    /// entry point. Caller must arm the existing watchdog.
+    pub fn check_vendor_clear_dry(&mut self) -> ScanResult<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
+        if self.faulted {
+            return Err(Inkplate5v2BusError::Faulted);
+        }
+        self.diagnostic_uninstrumented = true;
+        let result = self.prepare_logic_row_diagnostic().and_then(|()| self.scan_vendor_clear_dry());
+        let shutdown = self.shutdown_panel();
+        self.faulted = true;
+        shutdown.and(result)
+    }
+
+    fn scan_vendor_clear_dry(&mut self) -> ScanResult<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
+        use crate::i2s_parallel::reference_row::VendorEdge;
+        use super::BoardRowStartError;
+        let started = self.power.now_us();
+        let mut timing = MonoDryTiming {
+            passes: 0,
+            min_pass_us: u64::MAX,
+            max_pass_us: 0,
+            scan_us: 0,
+            row_timing: MonoRowTiming::default(),
+            gray_phase_us: [0; GRAY_PHASES],
+            bitmap_clean_frames: 0,
+            bitmap_clean_min_us: u64::MAX,
+            bitmap_clean_max_us: 0,
+        };
+        for (pass, repeat) in clear_passes() {
+            let row = PackedMonoRow::new(&pass.row(MonoPattern::Checkerboard, 0))
+                .map_err(|_| Inkplate5v2BusError::RowLength)?;
+            for _ in 0..repeat {
+                self.verify_mono_power(false)?;
+                let start = self.power.now_us();
+                // One copy/descriptor per frame, not per physical row.
+                self.tx.stage_packed_row(&row).map_err(Inkplate5v2BusError::Dma)?;
+                self.start_frame_inner()?;
+                let pins = &mut self.pins;
+                self.tx.tx.send_vendor_uniform_frame(|edge| {
+                    match edge {
+                        VendorEdge::Start => {
+                            pins.sph.set_low()?;
+                            pins.ckv.set_high()
+                        }
+                        VendorEdge::Eof => pins.sph.set_high(),
+                        VendorEdge::Latch => {
+                            pins.ckv.set_low()?;
+                            pins.le.set_high()?;
+                            pins.le.set_low()
+                        }
+                    }
+                }).map_err(|error| match error {
+                    BoardRowStartError::Dma(error) => Inkplate5v2BusError::Dma(error),
+                    BoardRowStartError::Control(error) => Inkplate5v2BusError::Gpio(error),
+                })?;
+                // Only mark all rows complete after successful bounded DMA.
+                self.completed_rows = INKPLATE5V2_ROWS;
+                self.end_frame_inner()?;
+                let elapsed = self.power.now_us().saturating_sub(start);
+                timing.passes += 1;
+                timing.min_pass_us = timing.min_pass_us.min(elapsed);
+                timing.max_pass_us = timing.max_pass_us.max(elapsed);
+                self.power.set_spv(false).map_err(Inkplate5v2BusError::Power)?;
+            }
+        }
+        self.verify_mono_power(false)?;
+        timing.scan_us = self.power.now_us().saturating_sub(started);
+        Ok(timing)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

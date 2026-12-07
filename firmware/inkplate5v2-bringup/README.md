@@ -399,6 +399,36 @@ the known-working Soldered optical reference on this board before
 further powered experiments. Stop on any failure or uncertain
 shutdown. No changes to the previously tested direct sender.
 
+The pinned Soldered 11.2.2 reference artifact (eedd074) was tested
+on the same physical board: the operator reports beautiful mono and
+gray bands. This establishes normal optical function under the vendor
+driver. The patched HAL mono result from 9aad27b was faint bands,
+53 passes, 31,927–32,208 us/frame, 2,008,530 us scan, verified
+awake-off shutdown. The panel and LUT are therefore not sufficient
+explanations for the shared Rust optical failure.
+
+### Vendor GPIO drive strength comparison
+
+Soldered's UtilI2S.cpp::setI2S1pin explicitly sets IO_MUX FUN_DRV=3
+on CL and D0..D7. The pinned esp-hal OutputConfig default is
+DriveStrength::_20mA (FUN_DRV=2). Both Rust transports use this
+default. The direct-image-powered firmware now has a separately
+armed `ARM DIRECT MONO DRIVE` command, which selects the vendor
+FUN_DRV=3 setting (approximately 40 mA drive class, not a constant
+output current) on these nine pins only. It displays the same 53
+mono passes as `ARM DIRECT MONO BANDS`. No power settings, LUT,
+clock, latch delays or pin mapping are changed. This does not claim
+that signal integrity is the cause; an optical comparison is needed.
+The original default remains available.
+
+After CI and review pass, flash the ordinary direct-image-powered
+build and run `ARM DIRECT MONO DRIVE` once. The existing preflight,
+one-shot arming, scan deadline, watchdog and verified shutdown
+remain in force. Stop on failure or uncertain shutdown. If contrast
+is still poor, do not increase drive strength further; compare
+actual row/latch duty cycle and active PMIC register evidence against
+the successful vendor reference before another powered change.
+
 ### One-row GPIO pulse probe
 
 Build with `bash build-prepared-row-check.sh clock-probe` and flash

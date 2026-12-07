@@ -138,6 +138,7 @@ pub struct Inkplate5v2Tx {
     // constructor. It receives NoPin placeholders instead.
     pins: [esp_hal::gpio::AnyPin<'static>; 9],
     clock_signal: esp_hal::gpio::OutputSignal,
+    vendor_pad_drive: bool,
     #[cfg(feature = "inkplate-clock-probe")]
     probe_inputs: bool,
     #[cfg(feature = "inkplate-clock-probe")]
@@ -171,12 +172,23 @@ impl Inkplate5v2Tx {
             } else {
                 esp_hal::gpio::OutputSignal::I2S1O_WS
             },
+            vendor_pad_drive: false,
             #[cfg(feature = "inkplate-clock-probe")]
             probe_inputs: false,
             #[cfg(feature = "inkplate-clock-probe")]
             reference_row: cfg!(feature = "inkplate-direct-clear-powered"),
             armed: false,
         }
+    }
+
+    /// Match Soldered's IO_MUX FUN_DRV=3 setting on the nine I2S
+    /// output pads. Only applies when the board arms the pixel pins;
+    /// does not alter the direct LE/CKV/SPH controls, clock frequency,
+    /// waveform, rail configuration, or high-Z shutdown.
+    #[cfg(feature = "inkplate-direct-image-powered")]
+    pub fn with_vendor_pad_drive(mut self) -> Self {
+        self.vendor_pad_drive = true;
+        self
     }
 
     /// Select Soldered's I2S1 BCK route for a controlled clock comparison.
@@ -215,7 +227,7 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
     type Error = crate::i2s_parallel::I2sTxError;
 
     fn arm_pins(&mut self) -> Result<(), Self::Error> {
-        use esp_hal::gpio::{Flex, OutputConfig, OutputSignal};
+        use esp_hal::gpio::{DriveStrength, Flex, OutputConfig, OutputSignal};
         #[cfg(feature = "inkplate-clock-probe")]
         if self.reference_row {
             crate::i2s_parallel::reference_row::configure();
@@ -229,10 +241,15 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
             OutputSignal::I2S1O_DATA_6, OutputSignal::I2S1O_DATA_7,
             self.clock_signal,
         ];
+        let output_config = if self.vendor_pad_drive {
+            OutputConfig::default().with_drive_strength(DriveStrength::_40mA)
+        } else {
+            OutputConfig::default()
+        };
         for (pin, signal) in self.pins.iter_mut().zip(signals) {
             let mut gpio = Flex::new(pin.reborrow());
             gpio.set_low();
-            gpio.apply_output_config(&OutputConfig::default());
+            gpio.apply_output_config(&output_config);
             gpio.set_output_enable(true);
             signal.connect_to(&gpio);
             #[cfg(feature = "inkplate-clock-probe")]

@@ -474,7 +474,7 @@ fn main() -> ! {
 
         #[cfg(feature = "direct-image-powered")]
         #[derive(Clone, Copy, Debug)]
-        enum DirectImage { Clear, Grayscale, Christmas, Bands, BandsPaced, MonoBands }
+        enum DirectImage { Clear, Grayscale, Christmas, Bands, BandsPaced, MonoBands, MonoDrive }
         #[cfg(feature = "direct-image-powered")]
         let direct_image = {
             let commands = [
@@ -484,6 +484,7 @@ fn main() -> ! {
                 ("ARM DIRECT BANDS", DirectImage::Bands),
                 ("ARM DIRECT BANDS PACED", DirectImage::BandsPaced),
                 ("ARM DIRECT MONO BANDS", DirectImage::MonoBands),
+                ("ARM DIRECT MONO DRIVE", DirectImage::MonoDrive),
             ];
             let Some(image) = wait_for_arm(&mut arming_uart, &commands) else {
                 esp_println::println!("Arming cancelled. No bias request. Halted.");
@@ -624,6 +625,13 @@ fn main() -> ! {
         let tx = Inkplate5v2Tx::new(peripherals.I2S1, peripherals.DMA_I2S1, tx_buffer, pixel_pins);
         #[cfg(feature = "direct-clear-dry")]
         let tx = tx.with_reference_row();
+        #[cfg(feature = "direct-image-powered")]
+        let tx = if matches!(direct_image, DirectImage::MonoDrive) {
+            esp_println::println!("I2S pad drive: vendor FUN_DRV=3 (CL and D0..D7).");
+            tx.with_vendor_pad_drive()
+        } else {
+            tx
+        };
         #[cfg(feature = "clock-probe")]
         let tx = match probe_mode {
             clock_probe::ProbeMode::Ws => tx.with_clock_probe_inputs(),
@@ -815,7 +823,7 @@ fn main() -> ! {
                     DirectImage::Christmas => bus.check_direct_grayscale_powered(true),
                     DirectImage::Bands => bus.check_direct_bands_powered(),
                     DirectImage::BandsPaced => bus.check_direct_bands_paced(),
-                    DirectImage::MonoBands => bus.check_direct_mono_bands(),
+                    DirectImage::MonoBands | DirectImage::MonoDrive => bus.check_direct_mono_bands(),
                     DirectImage::Clear => bus.check_direct_clear_powered(),
                 };
                 (check.scan, check.shutdown)
@@ -848,7 +856,7 @@ fn main() -> ! {
             #[cfg(feature = "direct-image-powered")]
             let expected_passes = match direct_image {
                 DirectImage::Clear => 49,
-                DirectImage::MonoBands => 53,
+                DirectImage::MonoBands | DirectImage::MonoDrive => 53,
                 _ => 58,
             };
             #[cfg(not(feature = "direct-image-powered"))]
@@ -890,7 +898,7 @@ fn main() -> ! {
                     let (kind, status) = (
                         match direct_image {
                             DirectImage::Clear => "direct clear powered",
-                            DirectImage::MonoBands => "direct monochrome bands powered",
+                            DirectImage::MonoBands | DirectImage::MonoDrive => "direct monochrome bands powered",
                             _ => "direct grayscale powered",
                         },
                         "awake PMIC off and shutdown verified",

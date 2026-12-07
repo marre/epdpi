@@ -474,7 +474,7 @@ fn main() -> ! {
 
         #[cfg(feature = "direct-image-powered")]
         #[derive(Clone, Copy, Debug)]
-        enum DirectImage { Clear, Grayscale, Christmas, Bands, BandsPaced, MonoBands, MonoDrive }
+        enum DirectImage { Clear, Grayscale, Christmas, Bands, BandsPaced, MonoBands, MonoDrive, BandsBitmap }
         #[cfg(feature = "direct-image-powered")]
         let direct_image = {
             let commands = [
@@ -483,6 +483,7 @@ fn main() -> ! {
                 ("ARM DIRECT CHRISTMAS", DirectImage::Christmas),
                 ("ARM DIRECT BANDS", DirectImage::Bands),
                 ("ARM DIRECT BANDS PACED", DirectImage::BandsPaced),
+                ("ARM DIRECT BANDS BITMAP", DirectImage::BandsBitmap),
                 ("ARM DIRECT MONO BANDS", DirectImage::MonoBands),
                 ("ARM DIRECT MONO DRIVE", DirectImage::MonoDrive),
             ];
@@ -823,6 +824,7 @@ fn main() -> ! {
                     DirectImage::Christmas => bus.check_direct_grayscale_powered(true),
                     DirectImage::Bands => bus.check_direct_bands_powered(),
                     DirectImage::BandsPaced => bus.check_direct_bands_paced(),
+                    DirectImage::BandsBitmap => bus.check_direct_bands_bitmap(),
                     DirectImage::MonoBands | DirectImage::MonoDrive => bus.check_direct_mono_bands(),
                     DirectImage::Clear => bus.check_direct_clear_powered(),
                 };

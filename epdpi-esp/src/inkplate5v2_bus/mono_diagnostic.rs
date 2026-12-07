@@ -39,6 +39,19 @@ const CHRISTMAS: &[u8; DEMO_HEIGHT * GRAY_STRIDE] =
     include_bytes!("../../assets/inkplate-christmas-gray.bin");
 const GRAY_PHASES: usize = Ed052tc4::PASSES;
 
+// A normal 640x360 Gray3 bitmap, exactly the same geometry and source
+// format as CHRISTMAS. Keep it in static storage and select it through
+// the same lookup path, rather than producing the drive bytes directly.
+static GRAY_BANDS_IMAGE: [u8; DEMO_HEIGHT * GRAY_STRIDE] = {
+    let mut image = [0; DEMO_HEIGHT * GRAY_STRIDE];
+    let mut i = 0;
+    while i < image.len() {
+        image[i] = ((i % GRAY_STRIDE) / (GRAY_STRIDE / 8)) as u8 * 0x11;
+        i += 1;
+    }
+    image
+};
+
 /// Fixed target images supported by the one-shot panel diagnostic.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MonoPattern {
@@ -56,6 +69,8 @@ pub enum MonoPattern {
     ShadeBands,
     /// Identical eight-shade bands with bounded drawing-row pacing.
     ShadeBandsPaced,
+    /// Same vertical bands via the ordinary grayscale bitmap rendering path.
+    ShadeBandsBitmap,
     /// Alternating black and white vertical bands using the vendor mono tail.
     MonoBands,
 }
@@ -63,7 +78,7 @@ pub enum MonoPattern {
 impl MonoPattern {
     /// Whether the image uses the full ED052TC4 grayscale waveform.
     pub const fn is_grayscale(self) -> bool {
-        matches!(self, Self::Grayscale | Self::Christmas | Self::ShadeBands | Self::ShadeBandsPaced)
+        matches!(self, Self::Grayscale | Self::Christmas | Self::ShadeBands | Self::ShadeBandsPaced | Self::ShadeBandsBitmap)
     }
 }
 
@@ -138,7 +153,11 @@ impl Pass {
             }
             Self::Gray { phase } => {
                 let start = (y / 2) * GRAY_STRIDE;
-                let image = if pattern == MonoPattern::Christmas { CHRISTMAS } else { GRAY_DEPARTURES };
+                let image = match pattern {
+                    MonoPattern::Christmas => CHRISTMAS,
+                    MonoPattern::ShadeBandsBitmap => &GRAY_BANDS_IMAGE,
+                    _ => GRAY_DEPARTURES,
+                };
                 let image_row = &image[start..start + GRAY_STRIDE];
                 for (pixel, &shade_pair) in pixels.iter_mut().zip(image_row) {
                     *pixel = GRAY_DRIVE_BYTES[phase][usize::from(shade_pair)];
@@ -355,6 +374,13 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     #[cfg(feature = "inkplate-direct-image-powered")]
     pub fn check_direct_bands_paced(&mut self) -> MonoRefreshCheck<I2C::Error, P::Error, TX::Error> {
         self.run_direct_powered(MonoPattern::ShadeBandsPaced, passes(MonoPattern::ShadeBandsPaced))
+    }
+
+    /// Same target and drive bytes as the prepacked bands, but use the
+    /// same source bitmap lookup and every-second-row packing as Christmas.
+    #[cfg(feature = "inkplate-direct-image-powered")]
+    pub fn check_direct_bands_bitmap(&mut self) -> MonoRefreshCheck<I2C::Error, P::Error, TX::Error> {
+        self.run_direct_powered(MonoPattern::ShadeBandsBitmap, passes(MonoPattern::ShadeBandsBitmap))
     }
 
     /// Independent spatial control using the existing vendor mono sequence.
@@ -612,9 +638,16 @@ mod tests {
             assert_eq!(pass.row(MonoPattern::ShadeBands, INKPLATE5V2_ROWS - 1), reference);
             assert_eq!(pass.row(MonoPattern::ShadeBandsPaced, 0), reference);
             assert_eq!(pass.row(MonoPattern::ShadeBandsPaced, INKPLATE5V2_ROWS - 1), reference);
+            for y in 0..INKPLATE5V2_ROWS {
+                let bitmap = pass.row(MonoPattern::ShadeBandsBitmap, y);
+                assert_eq!(bitmap, reference);
+                assert_eq!(PackedMonoRow::new(&bitmap).unwrap().as_bytes(),
+                    PackedMonoRow::new(&reference).unwrap().as_bytes());
+            }
         }
         assert_eq!(passes(MonoPattern::ShadeBands).map(|(_, n)| n).sum::<usize>(), 58);
         assert_eq!(passes(MonoPattern::ShadeBandsPaced).map(|(_, n)| n).sum::<usize>(), 58);
+        assert_eq!(passes(MonoPattern::ShadeBandsBitmap).map(|(_, n)| n).sum::<usize>(), 58);
         assert_eq!(passes(MonoPattern::MonoBands).map(|(_, n)| n).sum::<usize>(), 53);
     }
 

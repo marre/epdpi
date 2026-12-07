@@ -429,6 +429,31 @@ is still poor, do not increase drive strength further; compare
 actual row/latch duty cycle and active PMIC register evidence against
 the successful vendor reference before another powered change.
 
+The vendor pad drive test on 224ea7c did not restore black bands;
+the operator saw only faint remnants of the preceding Soldered
+grayscale image. However, the operator reports that
+`ARM DIRECT CHRISTMAS` on the previous build looks quite good.
+That observation changes the priority: the artwork uses per-row
+bitmap conversion and repacking, whereas bands reuse a prepacked
+template. Both ultimately stage and transmit the same kind of row.
+A complex image looking good does not certify all eight shades.
+
+### Compare identical bands through the artwork path
+
+The `ARM DIRECT BANDS BITMAP` command now uses a normal 640x360
+Gray3 source bitmap of the same vertical bands, through the same
+lookup and every-second-row packing path as Christmas. It uses
+the existing 58-frame sequence, default pad drive and no added
+delay. Host tests compare each logical and packed row of every
+drawing phase to the prepacked band pattern and check the complete
+frame sequence with simulated DMA. No electrical or waveform
+changes. After CI and review pass, use the normal
+`direct-image-powered` build and arm the new command once.
+Record appearance and individual grayscale phase durations.
+Compare with the already recorded prepacked and paced results.
+If this also fails, use comparative vendor/Rust instrumentation
+rather than adjusting drive, bias or waveform blindly.
+
 ### One-row GPIO pulse probe
 
 Build with `bash build-prepared-row-check.sh clock-probe` and flash

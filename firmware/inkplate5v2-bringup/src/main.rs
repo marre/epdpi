@@ -258,6 +258,8 @@ fn main() -> ! {
     esp_println::println!("Direct I2S: vendor configuration and DMA EOF, unpatched HAL; logic only.");
     #[cfg(feature = "direct-fast-probe")]
     esp_println::println!("Fast I2S probe: IRAM sender, no mid-row PCNT reads.");
+    #[cfg(feature = "direct-stop-probe")]
+    esp_println::println!("Stop comparison: TX_STOP_EN set; all other fast-probe settings retained.");
     esp_println::println!("Before flashing, verify the original full-flash backup and ROM recovery.");
 
     let i2c = match I2c::new(peripherals.I2C0, I2cConfig::default()

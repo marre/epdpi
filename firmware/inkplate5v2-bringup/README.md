@@ -154,6 +154,22 @@ and logic-only interlocks unchanged. The ordinary direct-clock-probe
 remains available to localize delays. Compare repeated boots of both
 before deciding how to change the row/latch contract.
 
+The first fast run (e6c7212) measured CL=927, SPH-low=319,
+D0-high=0, D1-high=320 and LE=1, with shutdown verified. SPH timing
+is now close to the vendor measurement (315), but 608 rising edges
+occur after SPH returns high. The capture ends after the latch and
+cannot establish how many of those edges precede LE.
+
+Build `bash build-prepared-row-check.sh direct-stop-probe` and flash
+`target/inkplate5v2-direct-stop-probe.elf` for an isolated comparison.
+The command is again `ARM PROBE REFERENCE`. This sets CONF1.TX_STOP_EN
+(readback 0x108 instead of 0x08) to test whether hardware stops the
+clock after draining the row. The fast sender, data, DMA EOF handling,
+latch delays and shutdown remain unchanged. This is intentionally a
+deviation from Soldered, not a validated production configuration.
+If the transfer times out or the data/clock counts are truncated, do
+not promote it. The original fast probe remains the baseline.
+
 Compare the results with the vendor probe using the same measurement
 window. Register readback and pad counts are necessary but do not prove
 electrical equivalence at the panel. Do not energize the display using

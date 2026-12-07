@@ -109,7 +109,10 @@ pub(crate) fn configure() {
     // The vendor starts from zero and sets only TX PCM bypass (0x08).
     regs.conf1().write(|w| unsafe {
         w.bits(0);
-        w.tx_pcm_bypass().set_bit()
+        w.tx_pcm_bypass().set_bit();
+        // Unlike the vendor profile, request automatic TX stop in this
+        // separate logic-only experiment. All other settings stay fixed.
+        w.tx_stop_en().bit(cfg!(feature = "inkplate-direct-i2s-stop"))
     });
     regs.conf_chan().write(|w| unsafe {
         w.tx_chan_mod().bits(1);

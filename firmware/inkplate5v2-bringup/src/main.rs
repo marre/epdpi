@@ -468,12 +468,15 @@ fn main() -> ! {
         };
 
         #[cfg(feature = "direct-image-powered")]
+        #[derive(Clone, Copy, Debug)]
+        enum DirectImage { Clear, Grayscale, Christmas, Bands }
+        #[cfg(feature = "direct-image-powered")]
         let direct_image = {
-            // None = clear, Some(false) = departure/gray ramp, Some(true) = Christmas.
             let commands = [
-                ("ARM DIRECT CLEAR POWERED", None),
-                ("ARM DIRECT GRAYSCALE", Some(false)),
-                ("ARM DIRECT CHRISTMAS", Some(true)),
+                ("ARM DIRECT CLEAR POWERED", DirectImage::Clear),
+                ("ARM DIRECT GRAYSCALE", DirectImage::Grayscale),
+                ("ARM DIRECT CHRISTMAS", DirectImage::Christmas),
+                ("ARM DIRECT BANDS", DirectImage::Bands),
             ];
             let Some(image) = wait_for_arm(&mut arming_uart, &commands) else {
                 esp_println::println!("Arming cancelled. No bias request. Halted.");
@@ -785,8 +788,10 @@ fn main() -> ! {
             #[cfg(feature = "direct-image-powered")]
             let (result, shutdown) = {
                 let check = match direct_image {
-                    Some(christmas) => bus.check_direct_grayscale_powered(christmas),
-                    None => bus.check_direct_clear_powered(),
+                    DirectImage::Grayscale => bus.check_direct_grayscale_powered(false),
+                    DirectImage::Christmas => bus.check_direct_grayscale_powered(true),
+                    DirectImage::Bands => bus.check_direct_bands_powered(),
+                    DirectImage::Clear => bus.check_direct_clear_powered(),
                 };
                 (check.scan, check.shutdown)
             };
@@ -816,7 +821,7 @@ fn main() -> ! {
             let awake_off_verified = !cfg!(feature = "direct-clear-powered")
                 || bus.power().pmic_fault_snapshot().awake_off_verified;
             #[cfg(feature = "direct-image-powered")]
-            let expected_passes = if direct_image.is_some() { 58 } else { 49 };
+            let expected_passes = if !matches!(direct_image, DirectImage::Clear) { 58 } else { 49 };
             #[cfg(not(feature = "direct-image-powered"))]
             let expected_passes = 49;
             match (result, final_snapshot) {
@@ -851,7 +856,7 @@ fn main() -> ! {
                     let (kind, status) = ("direct clear powered", "awake PMIC off and shutdown verified");
                     #[cfg(feature = "direct-image-powered")]
                     let (kind, status) = (
-                        if direct_image.is_some() { "direct grayscale powered" } else { "direct clear powered" },
+                        if !matches!(direct_image, DirectImage::Clear) { "direct grayscale powered" } else { "direct clear powered" },
                         "awake PMIC off and shutdown verified",
                     );
                     #[cfg(not(any(feature = "mono-first-refresh", feature = "direct-clear-powered")))]

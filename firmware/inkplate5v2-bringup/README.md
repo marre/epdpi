@@ -299,6 +299,42 @@ largest software costs before changing clock or gate timing. The
 nominal 16 MHz clock takes 21 us for 336 samples, about 15.12 ms of
 wire time per frame; the actual pin frequency is not measured.
 
+Hardware run d200d8a: dry profile completed 35,280 rows, total
+1,898,784 us, 32,928–33,248 us per frame. Stage/prime/TX/reclaim/latch
+totals 103,545/130,915/811,444/37,860/305,033 us. Outside measured
+phases 509,987 us (including timestamp overhead). Powered departure
+image completed 58 frames, 28,172–62,033 us, 2,288,932 us total,
+awake PMIC off and verified shutdown. Operator reports shade 5 white
+and shade 6 mottled. Eight distinct shades are not validated.
+
+### Isolate grayscale cadence
+
+The existing ED052TC4 LUT matches Soldered's WAVEFORM3BIT exactly.
+Their previously measured drawing frames were ~64 ms, versus
+~17.45 ms uniform frames. Our observed 62 ms maximum alone is not
+evidence of excessive drawing time relative to that reference.
+
+Both direct image builds now accept `ARM DIRECT BANDS`: eight
+full-height bars from physical shade 0 (left) to 7 (right), using
+the same nine drawing phases and 48 cleaning frames. All rows
+within a frame are identical and prepacked, so this removes
+per-row image conversion and provides a spatially uniform test
+of the light shades.
+
+First build `direct-image-powered` (existing size-optimized
+baseline). After CI and review pass, run the bands once and
+record appearance and scan statistics. Then compare a separately
+built `direct-image-speed` image using Cargo release opt-level 3
+instead of s, with identical waveform, power, I2S clock, latch
+delays and explicit arming. Its ELF is
+`target/inkplate5v2-direct-image-speed.elf`. Compare the same
+command under the same lighting and starting state; clear first
+if needed, with a fresh boot for each operation. Stop if scan or
+shutdown fails. This is a controlled software optimization
+experiment, not a change to the panel's electrical settings.
+Absolute white level and the cause of the light-shade defect
+remain unverified.
+
 ### One-row GPIO pulse probe
 
 Build with `bash build-prepared-row-check.sh clock-probe` and flash

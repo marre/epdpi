@@ -52,12 +52,14 @@ pub enum MonoPattern {
     Grayscale,
     /// Full-screen Christmas illustration in eight target shades.
     Christmas,
+    /// Eight equal-width, full-height bars, from logical black to white.
+    ShadeBands,
 }
 
 impl MonoPattern {
     /// Whether the image uses the full ED052TC4 grayscale waveform.
     pub const fn is_grayscale(self) -> bool {
-        matches!(self, Self::Grayscale | Self::Christmas)
+        matches!(self, Self::Grayscale | Self::Christmas | Self::ShadeBands)
     }
 }
 
@@ -125,6 +127,11 @@ impl Pass {
         let pixels = &mut row[..PIXEL_BYTES];
         match self {
             Self::Uniform(code) => pixels.fill(code),
+            Self::Gray { phase } if pattern == MonoPattern::ShadeBands => {
+                for (shade, band) in pixels.chunks_exact_mut(PIXEL_BYTES / 8).enumerate() {
+                    band.fill(GRAY_DRIVE_BYTES[phase][shade * 0x11]);
+                }
+            }
             Self::Gray { phase } => {
                 let start = (y / 2) * GRAY_STRIDE;
                 let image = if pattern == MonoPattern::Christmas { CHRISTMAS } else { GRAY_DEPARTURES };
@@ -322,6 +329,13 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         self.run_direct_powered(pattern, passes(pattern))
     }
 
+    /// Display eight uniform bands without per-row image conversion, to
+    /// separate gray-waveform behavior from variable row preparation time.
+    #[cfg(feature = "inkplate-direct-image-powered")]
+    pub fn check_direct_bands_powered(&mut self) -> MonoRefreshCheck<I2C::Error, P::Error, TX::Error> {
+        self.run_direct_powered(MonoPattern::ShadeBands, passes(MonoPattern::ShadeBands))
+    }
+
     #[cfg(feature = "inkplate-direct-clear-powered")]
     fn run_direct_powered(&mut self, pattern: MonoPattern, sequence: impl Iterator<Item = (Pass, usize)>) -> MonoRefreshCheck<I2C::Error, P::Error, TX::Error> {
         if self.faulted {
@@ -416,7 +430,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             let varies_by_row = match pass {
                 Pass::Uniform(_) => false,
                 Pass::Draw { .. } => pattern == MonoPattern::Departures,
-                Pass::Gray { .. } => true,
+                Pass::Gray { .. } => pattern != MonoPattern::ShadeBands,
             };
             let pack_row = |y| PackedMonoRow::new(&pass.row(pattern, y))
                 .map_err(|_| Inkplate5v2BusError::RowLength);
@@ -531,6 +545,23 @@ mod tests {
         }
         assert!(actual.next().is_none());
         assert_eq!(frames, 49);
+    }
+
+    #[test]
+    fn shade_bands_match_core_waveform_at_each_physical_level() {
+        use epdpi::waveform::WaveformEngine;
+        let mut gray4 = [0; Ed052tc4::FB_STRIDE_BYTES];
+        for (shade, band) in gray4.chunks_exact_mut(Ed052tc4::FB_STRIDE_BYTES / 8).enumerate() {
+            band.fill((shade * 0x22) as u8);
+        }
+        for phase in 0..GRAY_PHASES {
+            let mut reference = [0; INKPLATE5V2_ROW_BYTES];
+            WaveformEngine::gray_scanline::<Ed052tc4>(&gray4, phase, &mut reference);
+            let pass = Pass::Gray { phase };
+            assert_eq!(pass.row(MonoPattern::ShadeBands, 0), reference);
+            assert_eq!(pass.row(MonoPattern::ShadeBands, INKPLATE5V2_ROWS - 1), reference);
+        }
+        assert_eq!(passes(MonoPattern::ShadeBands).map(|(_, n)| n).sum::<usize>(), 58);
     }
 
     #[test]

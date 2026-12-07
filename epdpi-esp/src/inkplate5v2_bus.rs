@@ -1962,6 +1962,24 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "inkplate-direct-image-powered")]
+    #[test]
+    fn direct_uniform_bands_complete_58_frames_and_release_power() {
+        let mut bus = bus();
+        let check = bus.check_direct_bands_powered();
+        check.shutdown.unwrap();
+        let timing = check.scan.unwrap();
+        assert_eq!(timing.passes, 58);
+        assert_eq!(timing.row_timing.rows, 0);
+        assert_eq!(bus.tx.transmissions, 58 * INKPLATE5V2_ROWS);
+        assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
+        assert!(bus.tx.released);
+        assert!(matches!(bus.check_direct_bands_powered().scan, Err(Inkplate5v2BusError::Faulted)));
+        let (_, power, _) = bus.release();
+        let (i2c, _) = power.release();
+        assert_eq!(i2c.pmic_enable, 0);
+    }
+
     #[cfg(feature = "inkplate-direct-clear-powered")]
     #[test]
     fn direct_powered_clear_is_one_shot_and_shuts_down_even_on_dma_failure() {

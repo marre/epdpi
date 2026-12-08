@@ -1031,3 +1031,33 @@ use the direct-image-powered build, starting from a visible ramp.
 Report optical appearance and final status; stop on a fault.
 If this is not sufficient, compare inter-frame TX stop/reset and
 actual digital pulse widths rather than add more guessed waveforms.
+
+### Hardware-confirmed CKV gate-start correction
+
+Hardware 16b0d20 ARM VENDOR GATE GUARD: cleared the previously
+visible grayscale image. 49 passes, 22,743–24,016 us/frame,
+1,406,702 us scan, awake PMIC off and verified shutdown. Steady
+frame gate start about 688 us; DMA configuration, zero padding,
+GPIO matrix and live PMIC register words unchanged. The only
+intentional change relative to VendorCachedSpv was four nominal
+1 us CKV low dwells in each frame's vertical start. This is strong
+optical evidence of a gate timing issue, not a physical measurement
+of the failing pulse widths or proof of the exact gate-driver fault.
+
+The shared timing::frame_start now always requests all four low
+dwells. No optional unsafe timing variant remains in Rust. Both
+blocking and async event tests verify the low pulses and SPV error
+abort. ARM VENDOR GATE GUARD remains an alias of cached-SPV clear.
+All existing drawing paths inherit the same timing correction;
+no waveform, DMA configuration, rail, latch-guard, timeout or
+shutdown changes are made. Prior bitmap-clean path remains available
+with the corrected frame start.
+
+Next hardware validation: after CI/review, build direct-image-powered
+and run ARM DIRECT BANDS once, starting with a known visible image
+if possible. This is the original prepacked 58-frame grayscale
+path, not the slower bitmap workaround. Inspect all eight bands,
+especially white shade 7, and send the timing/verified shutdown.
+If successful, follow with ARM DIRECT CHRISTMAS on a separate boot
+for a nonuniform image. No claim yet that drawing is fixed. Do not
+remove power checks or optimize the scanner until those pass.

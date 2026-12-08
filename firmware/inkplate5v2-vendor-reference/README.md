@@ -92,3 +92,19 @@ band and residual artwork against the normal `ARM VENDOR GRAY`
 result. No continuous refresh, voltage or waveform code changes.
 This test intentionally perturbs timing; the stock artifact remains
 unchanged.
+
+## Equal-sequence clear-only controls
+
+The instrumented artifact also accepts `ARM VENDOR CLEAR` and
+`ARM VENDOR GUARDED CLEAR`. These explicitly select the existing vendor
+48 cleaning frames followed immediately by the existing FF skip frame,
+then normal vendor power-off, omitting the nine drawing frames. They
+are intended to compare directly with Rust's 49-frame clear, rather
+than using a full grayscale refresh as its control. The guarded variant
+inserts the same three nominal 1 us latch guards as Rust within clean()
+only. No extra frames, rail changes, VCOM programming or continuous
+refresh. The command buffer is 32 bytes including its terminator.
+Run from an existing grayscale ramp; use ordinary ARM VENDOR GRAY
+on a separate boot to restore the ramp before a second clear test.
+Capture optical appearance and the trace. The vendor API does not
+certify shutdown and MCU timing traces are not electrical measurements.

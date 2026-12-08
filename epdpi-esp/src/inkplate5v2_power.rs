@@ -1556,6 +1556,7 @@ mod tests {
 
     use super::*;
     use embedded_hal::i2c::{ErrorKind, ErrorType, Operation};
+    use std::vec;
     use std::vec::Vec;
     use std::rc::Rc;
     use core::cell::Cell;

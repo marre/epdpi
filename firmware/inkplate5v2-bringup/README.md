@@ -644,6 +644,32 @@ SPV clear, start from a known visible image, report the trace and
 whether ghosting remains. Do not remove rail checks based on
 timing alone. Stop on failure or unverified shutdown.
 
+### Negative timing results and equal-sequence reference control
+
+Hardware 7b8d3db: cached SPV reduced steady gate initialization
+to 728 us (from 1656 us), frame duration to about 22978 us,
+with 6125 us gaps, 49 frames and verified shutdown. Optical
+result still dim remnants of gray bars. Vendor gap experiment
+had 6135–6147 us gaps, about 17502 us frames, matching live
+PMIC registers and a perfect image. These results rule out the
+tested changes as sufficient explanations; they do not prove
+that all gate timing or inter-frame electrical states are equal.
+
+A comparison limitation remains: Rust clears with 48 cleaning
+frames and one FF skip, whereas the vendor grayscale reference
+also has nine drawing frames before its FF skip. The new
+instrumented vendor commands ARM VENDOR CLEAR and
+ARM VENDOR GUARDED CLEAR skip those drawing frames and use
+the same 49-frame code sequence as Rust. Guarded mode adds
+three nominal 1 us latch guards only in clean(), matching
+the intentional Rust latch sequence. Normal vendor modes
+remain available. Start with a visible ramp, clear once,
+restore the ramp with a normal grayscale refresh, then run
+the guarded comparison. Observe both whiteness and ghosting.
+No new Rust powered test is needed until the vendor controls
+clarify whether the same sequence and guards suffice. Previous
+working Rust bitmap path remains unchanged.
+
 ### One-row GPIO pulse probe
 
 Build with `bash build-prepared-row-check.sh clock-probe` and flash

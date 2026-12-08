@@ -1120,3 +1120,31 @@ DMA, power, deadlines or watchdog. Retest the same direct-library-refresh
 Christmas command after CI/review to measure its effect. Uniform-frame
 optimization is separate and still pending. No performance gain is
 claimed until the hardware benchmark is repeated.
+
+### Repeated-frame transport optimization
+
+Hardware 6d98f1f: public Christmas image still looked good, refresh
+4296819 us, scan 3365369 us, 58 frames (48589–109559 us), verified
+shutdown. The per-phase LUT reduced scan time by 597478 us (15.1%).
+
+The next optimization adds a default EpdParallelBus::write_repeated_frame
+method. All existing buses use the old start/write/next/end sequence
+unless they override the method. The opt-in direct Inkplate transport
+uses the hardware-tested immutable 720-row vendor scanner for each
+of the 48 cleaning frames and final idle frame. Reuse the same bounded
+DMA buffer/descriptor throughout a frame, stop TX/DMA on return and
+restore automatic TX stop before normal drawing. All 9 drawing frames
+still follow the existing row path. The row latch guards and corrected
+vertical timing remain unchanged. The public frame entry/exit retain
+rail checks, frame accounting, 6 s overall budget, 100 ms maximum scanner
+budget (limited by remaining refresh time), 25 ms row timeout and
+verified emergency shutdown. The existing watchdog is unchanged.
+Tests cover the default fallback, exact 49 repeated frames per refresh,
+mid-frame DMA failure and invalid geometry. The board CI path filter
+now also covers core driver changes.
+
+Repeat the existing direct-library-refresh build and ARM DIRECT LIBRARY
+CHRISTMAS after CI and review. Expect 58 frames with an optically
+correct image and verified shutdown. Report complete timing. The new
+public combination still needs hardware validation, although the
+underlying scanner was validated separately. Do not retry on a fault.

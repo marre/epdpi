@@ -232,7 +232,7 @@ impl Esp32I2sTx {
     }
 
     /// One immutable uniform frame using the vendor EOF/latch path.
-    #[cfg(feature = "inkplate-direct-clear-dry")]
+    #[cfg(any(feature = "inkplate-direct-clear-dry", feature = "inkplate-direct-full-refresh"))]
     pub(crate) fn send_vendor_uniform_frame<E>(
         &mut self,
         frame_budget: Duration,

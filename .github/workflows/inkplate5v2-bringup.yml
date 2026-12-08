@@ -7,6 +7,7 @@ on:
     paths:
       - 'firmware/inkplate5v2-bringup/**'
       - 'epdpi-esp/Cargo.toml'
+      - 'epdpi/src/**'
       - 'epdpi-esp/src/inkplate5v2_*.rs'
       - 'epdpi-esp/src/inkplate5v2_bus/**'
       - 'epdpi-esp/assets/inkplate-departures.pbm'
@@ -19,6 +20,7 @@ on:
     paths:
       - 'firmware/inkplate5v2-bringup/**'
       - 'epdpi-esp/Cargo.toml'
+      - 'epdpi/src/**'
       - 'epdpi-esp/src/inkplate5v2_*.rs'
       - 'epdpi-esp/src/inkplate5v2_bus/**'
       - 'epdpi-esp/assets/inkplate-departures.pbm'

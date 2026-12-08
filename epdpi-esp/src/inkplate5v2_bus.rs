@@ -65,6 +65,18 @@ pub enum BoardRowStartError<Dma, Control> {
     Control(Control),
 }
 
+/// Control callbacks for an immutable repeated-row DMA frame.
+#[cfg(feature = "inkplate-direct-full-refresh")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepeatedFrameEdge {
+    /// DMA link started, assert SPH and CKV before TX.
+    Start,
+    /// DMA EOF, release SPH.
+    Eof,
+    /// Link stopped, lower CKV and pulse LE with the required guards.
+    Latch,
+}
+
 /// Transmit the Soldered ED052TC4 row layout via classic ESP32 I2S1.
 /// The caller configures the 8-bit data GPIO, GPIO0 clock and DMA channel.
 #[allow(async_fn_in_trait)]
@@ -100,6 +112,20 @@ pub trait Inkplate5v2Dma {
         on_idle: impl FnOnce(),
     ) -> Result<(), BoardRowStartError<Self::Error, E>>;
 
+    /// Optionally transmit one complete 720-row immutable frame.
+    /// Return Ok(false) only without touching the transport or invoking
+    /// callbacks. On success every row must have completed its three
+    /// callbacks in order; DMA must be stopped before returning.
+    /// The frame budget is a hard limit on the scanner, in microseconds.
+    #[cfg(feature = "inkplate-direct-full-refresh")]
+    fn try_send_repeated_frame<E>(
+        &mut self,
+        _row: &[u8],
+        _budget_us: u64,
+        _edge: impl FnMut(RepeatedFrameEdge) -> Result<(), E>,
+    ) -> Result<bool, BoardRowStartError<Self::Error, E>> {
+        Ok(false)
+    }
 }
 
 /// Direct control pin with explicitly reversible output drive.
@@ -365,6 +391,30 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
             let _ = (before_start, on_dma_eof, on_idle);
             Err(BoardRowStartError::Dma(Self::Error::Unprepared))
         }
+    }
+
+    #[cfg(feature = "inkplate-direct-full-refresh")]
+    fn try_send_repeated_frame<E>(
+        &mut self,
+        row: &[u8],
+        budget_us: u64,
+        mut edge: impl FnMut(RepeatedFrameEdge) -> Result<(), E>,
+    ) -> Result<bool, BoardRowStartError<Self::Error, E>> {
+        use crate::i2s_parallel::reference_row::VendorEdge;
+        if !self.reference_row {
+            return Ok(false);
+        }
+        self.prepare_vendor_row(row).map_err(BoardRowStartError::Dma)?;
+        self.tx.send_vendor_uniform_frame(
+            esp_hal::time::Duration::from_micros(budget_us),
+            None,
+            |event| edge(match event {
+                VendorEdge::Start => RepeatedFrameEdge::Start,
+                VendorEdge::Eof => RepeatedFrameEdge::Eof,
+                VendorEdge::Latch => RepeatedFrameEdge::Latch,
+            }),
+        )?;
+        Ok(true)
     }
 }
 
@@ -1217,6 +1267,84 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         result
     }
 
+    #[cfg(feature = "inkplate-direct-full-refresh")]
+    async fn write_repeated_frame(&mut self, data: &[u8], rows: usize) -> Result<(), Self::Error> {
+        self.require_ready().await?;
+        // Never start an incomplete or oversized physical frame.
+        if rows != INKPLATE5V2_ROWS || data.len() != INKPLATE5V2_ROW_BYTES {
+            let error = if rows != INKPLATE5V2_ROWS {
+                Inkplate5v2BusError::FrameRowCount {
+                    expected: INKPLATE5V2_ROWS, actual: rows,
+                }
+            } else {
+                Inkplate5v2BusError::RowLength
+            };
+            self.emergency_off().await;
+            return Err(error);
+        }
+        // Preserve the public frame entry point, including live-rail
+        // checks, corrected vertical initialization, and frame timing.
+        self.start_frame().await?;
+        self.require_ready().await?;
+        let budget_us = self.scan_deadline_us.map_or(100_000, |deadline|
+            deadline.saturating_sub(self.power.now_us()).min(100_000));
+        if budget_us == 0 {
+            self.emergency_off().await;
+            return Err(Inkplate5v2BusError::ScanTimedOut);
+        }
+
+        let mut completed = 0usize;
+        let mut signals = Signals {
+            power: &mut self.power, pins: &mut self.pins, frame_latch: None,
+        };
+        let result = self.tx.try_send_repeated_frame(data, budget_us, |edge| {
+            match edge {
+                RepeatedFrameEdge::Start => timing::row_start(&mut signals),
+                RepeatedFrameEdge::Eof => signals.set_sph(true),
+                RepeatedFrameEdge::Latch => {
+                    // Same three 1 us guards as the validated vendor
+                    // clear, without the redundant second SPH write.
+                    signals.set_ckv(false)?;
+                    signals.busy_wait_us(1);
+                    signals.set_le(true)?;
+                    signals.busy_wait_us(1);
+                    signals.set_le(false)?;
+                    signals.busy_wait_us(1);
+                    completed += 1;
+                    Ok(())
+                }
+            }
+        }).map_err(|error| match error {
+            BoardRowStartError::Dma(error) => Inkplate5v2BusError::Dma(error),
+            BoardRowStartError::Control(error) => Self::signal_error(error),
+        });
+        match result {
+            Ok(true) if completed == rows => {
+                self.completed_rows = completed;
+            }
+            Ok(false) if completed == 0 => {
+                // Optional hook unsupported: keep ordinary semantics.
+                for _ in 0..rows {
+                    self.write_scanline(data).await?;
+                    self.next_row().await?;
+                }
+            }
+            Ok(_) => {
+                self.emergency_off().await;
+                return Err(Inkplate5v2BusError::FrameRowCount {
+                    expected: rows, actual: completed,
+                });
+            }
+            Err(error) => {
+                self.emergency_off().await;
+                return Err(error);
+            }
+        }
+        // Checks the overall deadline again, verifies the completed row
+        // count, settles the frame and records the existing timing fields.
+        self.end_frame().await
+    }
+
     async fn write_scanline(&mut self, data: &[u8]) -> Result<(), Self::Error> {
         self.require_ready().await?;
         let result = self.write_row_inner(data).await;
@@ -1484,6 +1612,10 @@ mod tests {
     struct FakeTx {
         transmissions: usize,
         preparations: usize,
+        #[cfg(feature = "inkplate-direct-full-refresh")]
+        repeated_frames: usize,
+        #[cfg(feature = "inkplate-direct-full-refresh")]
+        disable_repeated: bool,
         #[cfg(feature = "inkplate-mono-dry")]
         packed_rows: usize,
         #[cfg(any(feature = "inkplate-direct-image-powered", feature = "inkplate-mono-refresh"))]
@@ -1566,6 +1698,32 @@ mod tests {
             }
             on_idle();
             Ok(())
+        }
+
+        #[cfg(feature = "inkplate-direct-full-refresh")]
+        fn try_send_repeated_frame<E>(
+            &mut self,
+            row: &[u8],
+            budget_us: u64,
+            mut edge: impl FnMut(RepeatedFrameEdge) -> Result<(), E>,
+        ) -> Result<bool, BoardRowStartError<Self::Error, E>> {
+            if self.disable_repeated {
+                return Ok(false);
+            }
+            assert!(budget_us > 0 && budget_us <= 100_000);
+            self.prepare_vendor_row(row).map_err(BoardRowStartError::Dma)?;
+            self.prepared = false;
+            for _ in 0..INKPLATE5V2_ROWS {
+                edge(RepeatedFrameEdge::Start).map_err(BoardRowStartError::Control)?;
+                if self.fail_send || self.fail_after == Some(self.transmissions) {
+                    return Err(BoardRowStartError::Dma(BusFault));
+                }
+                self.transmissions += 1;
+                edge(RepeatedFrameEdge::Eof).map_err(BoardRowStartError::Control)?;
+                edge(RepeatedFrameEdge::Latch).map_err(BoardRowStartError::Control)?;
+            }
+            self.repeated_frames += 1;
+            Ok(true)
         }
     }
 
@@ -2144,6 +2302,11 @@ mod tests {
         let mut bus = display.release();
         assert_eq!(previous, fb.as_bytes());
         assert_eq!(bus.tx.transmissions, 2 * 58 * INKPLATE5V2_ROWS);
+        #[cfg(feature = "inkplate-direct-full-refresh")]
+        {
+            assert_eq!(bus.tx.repeated_frames, 2 * 49);
+            assert_eq!(bus.tx.preparations, 2 * (49 + 9 * INKPLATE5V2_ROWS));
+        }
         let timing = bus.full_refresh_timing();
         assert_eq!(timing.frames, 58);
         assert!(timing.max_frame_us >= timing.min_frame_us);
@@ -2159,6 +2322,44 @@ mod tests {
         let (i2c, _) = power.release();
         assert_eq!(i2c.pmic_enable, 0);
         assert_eq!(i2c.regs0[0x46] & 0x80, 0);
+    }
+
+    #[cfg(feature = "inkplate-direct-full-refresh")]
+    #[test]
+    fn repeated_frame_fallback_and_mid_frame_failure() {
+        let mut bus = bus().with_full_refresh();
+        bus.tx.disable_repeated = true;
+        bus.set_power(true).unwrap();
+        bus.write_repeated_frame(&[0xAA; INKPLATE5V2_ROW_BYTES], INKPLATE5V2_ROWS).unwrap();
+        assert_eq!(bus.tx.transmissions, INKPLATE5V2_ROWS);
+        assert_eq!(bus.tx.preparations, INKPLATE5V2_ROWS);
+        assert_eq!(bus.full_refresh_timing().frames, 1);
+        bus.set_power(false).unwrap();
+
+        let mut bus = bus_with_i2c(FakeI2c::fresh()).with_full_refresh();
+        bus.tx.fail_after = Some(357);
+        bus.set_power(true).unwrap();
+        let result = bus.write_repeated_frame(&[0xAA; INKPLATE5V2_ROW_BYTES], INKPLATE5V2_ROWS);
+        assert!(matches!(result, Err(Inkplate5v2BusError::Dma(BusFault))));
+        assert_eq!(bus.tx.transmissions, 357);
+        assert_eq!(bus.full_refresh_timing().frames, 0);
+        assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
+        assert!(bus.tx.released);
+        assert!(matches!(bus.set_power(true), Err(Inkplate5v2BusError::Faulted)));
+    }
+
+    #[cfg(feature = "inkplate-direct-full-refresh")]
+    #[test]
+    fn repeated_frame_rejects_bad_geometry_before_transmitting() {
+        for (len, rows) in [(335, INKPLATE5V2_ROWS), (336, INKPLATE5V2_ROWS - 1)] {
+            let mut bus = bus().with_full_refresh();
+            bus.set_power(true).unwrap();
+            let result = bus.write_repeated_frame(&[0; INKPLATE5V2_ROW_BYTES][..len], rows);
+            assert!(result.is_err());
+            assert_eq!(bus.tx.transmissions, 0);
+            assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
+            assert!(bus.tx.released);
+        }
     }
 
     #[cfg(feature = "inkplate-full-refresh")]

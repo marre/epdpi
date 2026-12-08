@@ -255,7 +255,7 @@ pub(crate) fn send<E>(
 
 /// The three control edges in Soldered's row sender. The callback owns the
 /// actual pins; this module owns only I2S and its DMA buffer.
-#[cfg(feature = "inkplate-direct-clear-dry")]
+#[cfg(any(feature = "inkplate-direct-clear-dry", feature = "inkplate-direct-full-refresh"))]
 #[derive(Clone, Copy)]
 pub(crate) enum VendorEdge {
     Start,
@@ -268,7 +268,7 @@ pub(crate) enum VendorEdge {
 /// EOF, SPH release, link stop, CKV fall, LE pulse ordering. A bounded
 /// poll and explicit stop on return remain mandatory. Never read or
 /// rewrite the buffer until TX and DMA have been stopped.
-#[cfg(feature = "inkplate-direct-clear-dry")]
+#[cfg(any(feature = "inkplate-direct-clear-dry", feature = "inkplate-direct-full-refresh"))]
 #[esp_hal::ram]
 pub(crate) fn vendor_uniform_frame<E>(
     buffer: &mut DmaTxBuf,

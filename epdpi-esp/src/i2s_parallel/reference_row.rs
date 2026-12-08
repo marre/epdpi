@@ -255,7 +255,7 @@ pub(crate) fn send<E>(
 
 /// The three control edges in Soldered's row sender. The callback owns the
 /// actual pins; this module owns only I2S and its DMA buffer.
-#[cfg(all(feature = "inkplate-direct-clear-dry", not(feature = "inkplate-direct-clear-powered")))]
+#[cfg(feature = "inkplate-direct-clear-dry")]
 #[derive(Clone, Copy)]
 pub(crate) enum VendorEdge {
     Start,
@@ -263,15 +263,16 @@ pub(crate) enum VendorEdge {
     Latch,
 }
 
-/// Bias-off only. Prepare the immutable uniform row and DMA descriptor once
+/// Prepare the immutable uniform row and DMA descriptor once
 /// for all 720 rows of this frame. No automatic stop: match Soldered's
 /// EOF, SPH release, link stop, CKV fall, LE pulse ordering. A bounded
 /// poll and explicit stop on return remain mandatory. Never read or
 /// rewrite the buffer until TX and DMA have been stopped.
-#[cfg(all(feature = "inkplate-direct-clear-dry", not(feature = "inkplate-direct-clear-powered")))]
+#[cfg(feature = "inkplate-direct-clear-dry")]
 #[esp_hal::ram]
 pub(crate) fn vendor_uniform_frame<E>(
     buffer: &mut DmaTxBuf,
+    frame_budget: Duration,
     mut edge: impl FnMut(VendorEdge) -> Result<(), E>,
 ) -> Result<(), BoardRowStartError<I2sTxError, E>> {
     stop();
@@ -281,8 +282,12 @@ pub(crate) fn vendor_uniform_frame<E>(
     // The descriptor is immutable during the frame; LC_CONF below
     // disables automatic descriptor writeback, as in the vendor driver.
     fence(Ordering::SeqCst);
+    let frame_started = Instant::now();
     let result = (|| {
         for _ in 0..crate::inkplate5v2_bus::INKPLATE5V2_ROWS {
+            if frame_started.elapsed() >= frame_budget {
+                return Err(BoardRowStartError::Dma(I2sTxError::TimedOut));
+            }
             regs.out_link().modify(|_, w| w.outlink_stop().set_bit());
             regs.out_link().modify(|_, w| w.outlink_start().clear_bit());
             regs.conf().modify(|_, w| w.tx_start().clear_bit());
@@ -314,7 +319,8 @@ pub(crate) fn vendor_uniform_frame<E>(
                         break 'eof;
                     }
                 }
-                if started.elapsed() >= Duration::from_millis(25) {
+                if started.elapsed() >= Duration::from_millis(25)
+                    || frame_started.elapsed() >= frame_budget {
                     return Err(BoardRowStartError::Dma(I2sTxError::TimedOut));
                 }
             }
@@ -324,6 +330,9 @@ pub(crate) fn vendor_uniform_frame<E>(
             regs.out_link().modify(|_, w| w.outlink_stop().set_bit());
             regs.out_link().modify(|_, w| w.outlink_start().clear_bit());
             edge(VendorEdge::Latch).map_err(BoardRowStartError::Control)?;
+        }
+        if frame_started.elapsed() >= frame_budget {
+            return Err(BoardRowStartError::Dma(I2sTxError::TimedOut));
         }
         Ok(())
     })();

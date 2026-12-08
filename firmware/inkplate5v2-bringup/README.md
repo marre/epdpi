@@ -547,6 +547,39 @@ one LE rise per sampled row. Do not treat a scan PASS alone as
 electrical equivalence. The new scanner remains compiled out of
 powered builds. The existing bitmap-clean powered path is intact.
 
+### Guarded vendor-style powered clear
+
+Hardware dea2e37: four first-frame AA rows had CL counts
+431/462/473/462, SPH-low 319 each, D0-high 0, D1-high 320
+and LE=1 each. All 49 logic-only passes completed at
+23,348–23,467 us/frame, total 1,456,775 us, with bias never
+requested and shutdown verified. These samples are consistent
+with the vendor free-running clock profile, but are not proof
+of physical pulse alignment or width. The vendor reference
+previously had SPH-low 315 in a single sampled white row.
+
+The `ARM VENDOR CLEAR POWERED` command in direct-image-powered
+uses the guarded scanner, with the three 1 us latch delays,
+and the existing 49-frame clear sequence. No PCNT sampling
+while biased. The power preparation, verified rails between
+frames, awake-off shutdown, one-shot lockout and existing
+watchdog are unchanged. The new scanner also has a 100 ms
+frame limit, a 25 ms per-row EOF timeout and the existing
+4 s scan budget. The immutable frame buffer is stopped before
+reuse; no unguarded powered path is exposed. No changes to
+VCOM, rail configuration, clock frequency, drive codes or
+the successful bitmap-clean command. This is a supervised
+optical diagnostic, not validation of physical voltages.
+
+After CI and review pass, use the direct-image-powered build.
+Start from an existing visible image to assess ghost removal.
+If the panel is already white, the result is inconclusive.
+Arm `ARM VENDOR CLEAR POWERED` once. Expect 49 frames and
+verified shutdown. Report the serial log and whether the
+previous image disappears and the panel becomes clean white.
+Stop on any timeout, abnormal display behavior, or unverified
+shutdown; do not immediately retry or change the waveform.
+
 ### One-row GPIO pulse probe
 
 Build with `bash build-prepared-row-check.sh clock-probe` and flash

@@ -601,15 +601,16 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     }
 }
 
-// The fast scanner is deliberately compiled out of all powered builds.
 // The concrete board transport retains exclusive ownership of I2S and
 // DMA; the generic pin handles retain ownership of SPH, CKV and LE.
-#[cfg(all(feature = "esp32", feature = "inkplate-direct-clear-dry", not(feature = "inkplate-direct-clear-powered")))]
+// Only the guarded, fixed clear sequence has an armed powered entry.
+#[cfg(all(feature = "esp32", feature = "inkplate-direct-clear-dry"))]
 impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     Inkplate5v2Bus<super::Inkplate5v2Tx, I2C, DELAY, P>
 {
     /// Bias-off vendor-equivalent uniform scan experiment. No powered
     /// entry point. Caller must arm the existing watchdog.
+    #[cfg(not(feature = "inkplate-direct-clear-powered"))]
     pub fn check_vendor_clear_dry(&mut self) -> ScanResult<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
         self.run_vendor_clear_dry(false, || {}, || {})
     }
@@ -617,6 +618,7 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     /// The same scanner with conservative latch delays restored and four
     /// sampled rows at the beginning of the first frame. The callbacks
     /// are for bias-off pad counters only; no serial logging in the scan.
+    #[cfg(not(feature = "inkplate-direct-clear-powered"))]
     pub fn check_vendor_clear_guarded_dry(
         &mut self,
         begin_capture: impl FnMut(),
@@ -625,6 +627,7 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         self.run_vendor_clear_dry(true, begin_capture, sample_row)
     }
 
+    #[cfg(not(feature = "inkplate-direct-clear-powered"))]
     fn run_vendor_clear_dry(
         &mut self,
         guarded: bool,
@@ -635,20 +638,48 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             return Err(Inkplate5v2BusError::Faulted);
         }
         self.diagnostic_uninstrumented = true;
-        let result = self.prepare_logic_row_diagnostic().and_then(|()| self.scan_vendor_clear_dry(guarded, begin_capture, sample_row));
+        let result = self.prepare_logic_row_diagnostic().and_then(|()| self.scan_vendor_clear(false, guarded, begin_capture, sample_row));
         let shutdown = self.shutdown_panel();
         self.faulted = true;
         shutdown.and(result)
     }
 
-    fn scan_vendor_clear_dry(
+    /// Explicitly armed, guarded vendor-style clear. Same 49 fixed
+    /// frames as the existing direct clear. Never exposes arbitrary
+    /// waveforms or unguarded powered row timing.
+    #[cfg(feature = "inkplate-direct-image-powered")]
+    pub fn check_vendor_clear_powered(&mut self) -> MonoRefreshCheck<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
+        if self.faulted {
+            return MonoRefreshCheck {
+                scan: Err(Inkplate5v2BusError::Faulted),
+                shutdown: Err(Inkplate5v2BusError::Faulted),
+            };
+        }
+        self.diagnostic_uninstrumented = true;
+        let scan = self.prepare_powered_refresh().and_then(|()|
+            self.scan_vendor_clear(true, true, || {}, || {}));
+        let shutdown = if self.power.state() == super::PowerState::Uninitialized {
+            Ok(())
+        } else {
+            self.shutdown_inner(false, true)
+        };
+        self.faulted = true;
+        MonoRefreshCheck { scan, shutdown }
+    }
+
+    fn scan_vendor_clear(
         &mut self,
+        powered: bool,
         guarded: bool,
         mut begin_capture: impl FnMut(),
         mut sample_row: impl FnMut(),
     ) -> ScanResult<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
         use crate::i2s_parallel::reference_row::VendorEdge;
         use super::BoardRowStartError;
+        // Never allow the unguarded experiment to run with bias.
+        if powered && !guarded {
+            return Err(Inkplate5v2BusError::Faulted);
+        }
         let started = self.power.now_us();
         let mut timing = MonoDryTiming {
             passes: 0,
@@ -665,18 +696,32 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             let row = PackedMonoRow::new(&pass.row(MonoPattern::Checkerboard, 0))
                 .map_err(|_| Inkplate5v2BusError::RowLength)?;
             for _ in 0..repeat {
-                self.verify_mono_power(false)?;
+                self.verify_mono_power(powered)?;
                 let start = self.power.now_us();
+                // Bound the entire immutable frame as well as each DMA row.
+                // Powered builds additionally retain the 4 s scan budget.
+                // Include frame-start/staging work in the remaining budget.
                 // One copy/descriptor per frame, not per physical row.
                 self.tx.stage_packed_row(&row).map_err(Inkplate5v2BusError::Dma)?;
                 self.start_frame_inner()?;
-                let mut samples_left = if guarded && timing.passes == 0 { 4 } else { 0 };
+                let mut samples_left = if !powered && guarded && timing.passes == 0 { 4 } else { 0 };
                 if samples_left != 0 {
                     begin_capture();
                 }
+                let frame_budget_us = 100_000u64;
+                #[cfg(feature = "inkplate-direct-clear-powered")]
+                let frame_budget_us = if powered {
+                    let remaining = POWERED_SCAN_BUDGET_US.saturating_sub(self.power.now_us().saturating_sub(started));
+                    if remaining == 0 {
+                        return Err(Inkplate5v2BusError::ScanTimedOut);
+                    }
+                    frame_budget_us.min(remaining)
+                } else {
+                    frame_budget_us
+                };
                 let pins = &mut self.pins;
                 let delay = esp_hal::delay::Delay::new();
-                self.tx.tx.send_vendor_uniform_frame(|edge| {
+                self.tx.tx.send_vendor_uniform_frame(esp_hal::time::Duration::from_micros(frame_budget_us), |edge| {
                     match edge {
                         VendorEdge::Start => {
                             pins.sph.set_low()?;
@@ -708,11 +753,17 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                 timing.passes += 1;
                 timing.min_pass_us = timing.min_pass_us.min(elapsed);
                 timing.max_pass_us = timing.max_pass_us.max(elapsed);
-                self.power.set_spv(false).map_err(Inkplate5v2BusError::Power)?;
+                if !powered {
+                    self.power.set_spv(false).map_err(Inkplate5v2BusError::Power)?;
+                }
             }
         }
-        self.verify_mono_power(false)?;
+        self.verify_mono_power(powered)?;
         timing.scan_us = self.power.now_us().saturating_sub(started);
+        #[cfg(feature = "inkplate-direct-clear-powered")]
+        if powered && timing.scan_us >= POWERED_SCAN_BUDGET_US {
+            return Err(Inkplate5v2BusError::ScanTimedOut);
+        }
         Ok(timing)
     }
 }

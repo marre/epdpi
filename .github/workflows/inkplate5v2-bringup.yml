@@ -86,9 +86,6 @@ jobs:
         run: cargo build --release --features board-row-check --bin inkplate5v2-bringup --target xtensa-esp32-none-elf -Zbuild-std=core,alloc
       - name: Test prepared row handling with simulated hardware
         run: cargo +stable test -p epdpi-esp --features inkplate-prepared-start
-      - name: Build opt-in prepared-start row diagnostic
-        working-directory: firmware/inkplate5v2-bringup
-        run: bash build-prepared-row-check.sh
       - name: Test logic-only direct I2S board safeguards
         run: cargo +stable test -p epdpi-esp --features inkplate-direct-i2s
       - name: Build unpatched direct I2S clock probe
@@ -122,17 +119,8 @@ jobs:
         run: bash build-prepared-row-check.sh direct-image-speed
       - name: Test full monochrome dry waveform and shutdown
         run: cargo +stable test -p epdpi-esp --features inkplate-mono-dry
-      - name: Build opt-in monochrome dry diagnostic
-        working-directory: firmware/inkplate5v2-bringup
-        run: bash build-prepared-row-check.sh mono-dry
-      - name: Build opt-in 240 MHz monochrome dry diagnostic
-        working-directory: firmware/inkplate5v2-bringup
-        run: bash build-prepared-row-check.sh mono-dry-240
       - name: Test one-shot powered monochrome refresh with simulated hardware
         run: cargo +stable test -p epdpi-esp --features inkplate-mono-refresh
-      - name: Build opt-in one-shot powered refresh
-        working-directory: firmware/inkplate5v2-bringup
-        run: bash build-prepared-row-check.sh mono-first-refresh
       - name: Test full refresh through EpdDisplay with simulated hardware
         run: cargo +stable test -p epdpi-esp --features inkplate-full-refresh
       - name: Test direct public framebuffer refresh with simulated hardware
@@ -140,11 +128,8 @@ jobs:
       - name: Build standard unpatched Inkplate framebuffer example
         working-directory: firmware/inkplate5v2-bringup
         run: bash build-prepared-row-check.sh library-refresh
-      - name: Test combined HAL comparison features
+      - name: Test legacy comparison state machine with simulated hardware
         run: cargo +stable test -p epdpi-esp --features inkplate-mono-refresh,inkplate-full-refresh
-      - name: Build patched HAL band comparison
-        working-directory: firmware/inkplate5v2-bringup
-        run: bash build-prepared-row-check.sh comparison-refresh
       - name: Check ordinary read-only image still builds
         working-directory: firmware/inkplate5v2-diagnostic
         run: cargo build --release --target xtensa-esp32-none-elf -Zbuild-std=core,alloc

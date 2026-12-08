@@ -74,9 +74,10 @@ performance tuning.
 The original staged bring-up instructions, test commands, measurements
 and investigation notes are retained in [BRINGUP-HISTORY.md](BRINGUP-HISTORY.md).
 They describe experimental paths and superseded build instructions;
-use the standard build above for normal applications. The patched HAL
-comparison and fixed-image diagnostic builds remain available until
-separately reviewed cleanup removes them.
+use the standard build above for normal applications. The patched HAL firmware modes have been retired. Their source and patch
+can be recovered from commit bad97e3 if needed. The direct I2S probes,
+fixed-image diagnostics, low-voltage diagnostics and host regressions
+remain available; see the build script for the supported modes.
 
 See also the [board research](../../docs/inkplate5v2-research.md),
 [waveform research](../../docs/inkplate5v2-waveform-research.md) and

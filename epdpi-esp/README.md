@@ -61,8 +61,8 @@ the bus retains a 6 s scan deadline, per-frame power checks and fault-latched sh
 Use the [board firmware](../firmware/inkplate5v2-bringup) for the concrete pin,
 DMA, PSRAM and power setup. Its `library-refresh` build uses the validated direct
 sender with the stock pinned esp-hal. No custom HAL patch is needed. The former
-`direct-library-refresh` spelling is an alias. Historical patched-HAL experiments
-remain isolated for comparison and should not be used for new applications.
+`direct-library-refresh` spelling is an alias. Historical patched-HAL firmware experiments have been retired; their
+host regression tests and recorded results remain available.
 
 The two Gray4 framebuffers each require 460,800 bytes (PSRAM in the example);
 the scanline/DMA buffer holds 336 bytes. The panel supports eight physical

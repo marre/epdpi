@@ -139,6 +139,9 @@ pub(crate) mod reference_row;
 )))]
 compile_error!("Direct Inkplate I2S requires an explicit compatible powered or logic-only feature");
 
+#[cfg(all(feature = "esp32", feature = "inkplate-prepared-start", not(feature = "inkplate-direct-i2s")))]
+compile_error!("Patched HAL modes retired; use inkplate-direct-full-refresh or a direct I2S diagnostic.");
+
 #[cfg(all(feature = "inkplate-direct-full-refresh", feature = "inkplate-direct-clear-dry"))]
 compile_error!("Build the direct framebuffer refresh separately from the fixed-image diagnostics");
 

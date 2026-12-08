@@ -7,8 +7,6 @@ use esp_hal::Blocking;
 use esp_hal::dma::{DmaError, DmaTxBuf};
 use esp_hal::i2s::parallel::I2sParallel;
 use esp_hal::i2s::parallel::I2sParallelTransfer;
-#[cfg(all(feature = "inkplate-prepared-start", not(feature = "inkplate-direct-i2s")))]
-use esp_hal::i2s::parallel::I2sParallelStartError;
 use esp_hal::time::{Duration, Instant};
 
 use super::{PackError, pack_i2s1_scanline, pack_inkplate5v2_scanline};
@@ -37,9 +35,6 @@ pub enum I2sTxError {
     /// DMA transmission did not reach HAL's completed/idle state within
     /// the bounded row budget. The transmitter is no longer reusable.
     TimedOut,
-    /// Deadline expired while priming DMA or the TX FIFO.
-    #[cfg(feature = "inkplate-prepared-start")]
-    StartTimedOut,
 }
 
 /// DMA-backed 8-bit parallel data transmitter for the original ESP32.
@@ -187,28 +182,6 @@ impl Esp32I2sTx {
     async fn send_prepared(&mut self) -> Result<(), I2sTxError> {
         self.send_prepared_using(
             Parallel::send, I2sTxError::Dma, core::convert::identity,
-            None::<fn() -> Result<(), I2sTxError>>, || {},
-        )
-    }
-
-    #[cfg(all(feature = "inkplate-prepared-start", not(feature = "inkplate-direct-i2s")))]
-    pub(crate) fn send_prepared_with_start<E>(
-        &mut self,
-        before_start: impl FnOnce() -> Result<(), E>,
-        on_dma_eof: Option<impl FnOnce() -> Result<(), E>>,
-        on_idle: impl FnOnce(),
-    ) -> Result<(), crate::inkplate5v2_bus::BoardRowStartError<I2sTxError, E>> {
-        use crate::inkplate5v2_bus::BoardRowStartError;
-        self.send_prepared_using(
-            |i2s, buffer| i2s.send_with_start(buffer, Duration::from_millis(1), before_start),
-            |error| match error {
-                I2sParallelStartError::Dma(error) => BoardRowStartError::Dma(I2sTxError::Dma(error)),
-                I2sParallelStartError::Timeout => BoardRowStartError::Dma(I2sTxError::StartTimedOut),
-                I2sParallelStartError::BeforeStart(error) => BoardRowStartError::Control(error),
-            },
-            BoardRowStartError::Dma,
-            on_dma_eof.map(|f| move || f().map_err(BoardRowStartError::Control)),
-            on_idle,
         )
     }
 
@@ -254,8 +227,6 @@ impl Esp32I2sTx {
         send: impl FnOnce(Parallel, DmaTxBuf) -> SendResult<StartError>,
         map_start: impl FnOnce(StartError) -> Error,
         map_error: impl FnOnce(I2sTxError) -> Error,
-        #[allow(unused_mut)] mut on_dma_eof: Option<impl FnOnce() -> Result<(), Error>>,
-        on_idle: impl FnOnce(),
     ) -> Result<(), Error> {
         if !self.prepared {
             return Err(map_error(I2sTxError::Unprepared));
@@ -281,15 +252,7 @@ impl Esp32I2sTx {
                 // be addressed before enabling HV on a real panel.
                 let start = Instant::now();
                 loop {
-                    #[cfg(all(feature = "inkplate-prepared-start", not(feature = "inkplate-direct-i2s")))]
-                    if on_dma_eof.is_some() && transfer.is_dma_done()
-                        && let Some(callback) = on_dma_eof.take()
-                        && let Err(error) = callback()
-                    {
-                        drop(transfer);
-                        return Err(error);
-                    }
-                    if on_dma_eof.is_none() && transfer.is_done() {
+                    if transfer.is_done() {
                         break;
                     }
                     if start.elapsed() >= Duration::from_millis(25) {
@@ -298,7 +261,6 @@ impl Esp32I2sTx {
                     }
                     core::hint::spin_loop();
                 }
-                on_idle();
                 let (i2s, buffer) = transfer.wait();
                 self.i2s = Some(i2s);
                 self.buffer = Some(buffer);

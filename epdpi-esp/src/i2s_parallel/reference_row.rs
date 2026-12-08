@@ -38,22 +38,10 @@ pub(super) fn read_probe_counts() -> [(u16, u16); 5] {
 use super::I2sTxError;
 use crate::inkplate5v2_bus::BoardRowStartError;
 
-#[cfg(not(feature = "inkplate-direct-i2s"))]
-pub(crate) fn configure() {
-    let regs = I2S1::regs();
-    regs.conf().modify(|_, w| {
-        w.tx_mono().clear_bit();
-        w.tx_right_first().clear_bit()
-    });
-    regs.fifo_conf().modify(|_, w| unsafe { w.tx_data_num().bits(1) });
-    regs.conf1().modify(|_, w| w.tx_stop_en().clear_bit());
-}
-
 // Soldered InkplateLibrary 11.2.2 UtilI2S::I2SInit (LGPL-3.0).
 // The HAL still owns/enables I2S1 and its DMA channel. Override its parallel
 // data-path configuration with the vendor profile while the pads are detached.
 // Preserve the HAL clock-enable bit and FIFO power domain.
-#[cfg(feature = "inkplate-direct-i2s")]
 pub(crate) fn configure() {
     stop();
     let regs = I2S1::regs();
@@ -160,15 +148,9 @@ pub(crate) fn send<E>(
     regs.int_clr().write(|w| unsafe { w.bits(pending) });
     // The aligned Inkplate descriptor is prepared before this point. Use
     // bursts and disable automatic write-back as in Soldered's sender.
-    #[cfg(not(feature = "inkplate-direct-i2s"))]
-    regs.lc_conf().write(|w| {
-        w.out_data_burst_en().set_bit();
-        w.outdscr_burst_en().set_bit()
-    });
     // The vendor assigns LC_CONF, not a read/modify/write, and leaves
     // OUT_EOF_MODE (bit 8) clear. PAC write() otherwise retains its
     // reset default of 1, giving 0xB00 rather than the vendor's 0xA00.
-    #[cfg(feature = "inkplate-direct-i2s")]
     regs.lc_conf().write(|w| unsafe {
         w.bits(0);
         w.out_data_burst_en().set_bit();

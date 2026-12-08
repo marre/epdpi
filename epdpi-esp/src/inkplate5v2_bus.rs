@@ -8,8 +8,8 @@
 //! underlying PMIC controller's high-voltage `enable` remains crate-private.
 //! Use `esp32,inkplate-direct-full-refresh` and explicit `with_full_refresh()`
 //! for the hardware-tested blocking full-refresh path, with the stock pinned
-//! esp-hal. The legacy `inkplate-full-refresh` feature alone is retained for
-//! patched-HAL comparisons. The caller must provide boot preflight, exclusive
+//! esp-hal. The legacy prepared-start feature gates remain for host regression
+//! tests only unless combined with direct I2S. The caller must provide boot preflight, exclusive
 //! peripherals, bounded I2C operations and a watchdog as in the board example.
 //!
 //! `prepare_low_voltage()` is a separate, explicit operation that sets
@@ -388,14 +388,10 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
             on_idle();
             return Ok(());
         }
-        #[cfg(not(feature = "inkplate-direct-i2s"))]
-        { self.tx.send_prepared_with_start(before_start, on_dma_eof, on_idle) }
-        #[cfg(feature = "inkplate-direct-i2s")]
-        {
-            // No fallback to a HAL transaction in the unpatched probe.
-            let _ = (before_start, on_dma_eof, on_idle);
-            Err(BoardRowStartError::Dma(Self::Error::Unprepared))
-        }
+        // No fallback to a HAL transaction: the direct transport must
+        // have been selected before the panel pads were armed.
+        let _ = (before_start, on_dma_eof, on_idle);
+        Err(BoardRowStartError::Dma(Self::Error::Unprepared))
     }
 
     #[cfg(feature = "inkplate-direct-full-refresh")]
@@ -557,11 +553,9 @@ impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
 
     /// Opt in to powered full refreshes through the normal `EpdParallelBus` API.
     ///
-    /// Call after the board's boot preflight, with the tested prepared-start
-    /// HAL or the opt-in direct I2S transport. The caller must supervise
-    /// the operation with a watchdog and provide exclusive control of the
-    /// board's peripherals. Direct framebuffer integration still requires
-    /// hardware validation.
+    /// Call after the board's boot preflight, with the validated
+    /// direct I2S transport. The caller must supervise the operation with
+    /// a watchdog and provide exclusive control of the board's peripherals.
     #[cfg(feature = "inkplate-full-refresh")]
     pub fn with_full_refresh(mut self) -> Self {
         self.full_refresh_enabled = true;

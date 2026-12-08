@@ -4,8 +4,6 @@ use core::fmt::Debug;
 
 use epdpi::{Ed052tc4, EpdDisplayBuilder, EpdFrameBuffer, EpdPanel, EpdParallelBus, RefreshMode};
 use epdpi_esp::inkplate5v2_bus::FullRefreshTiming;
-#[cfg(feature = "comparison-refresh")]
-use epdpi::DriveCode;
 use esp_hal::{psram::Psram, time::Instant};
 use esp_println::println;
 
@@ -14,8 +12,6 @@ const SOURCE_HEIGHT: usize = 360;
 const SOURCE_STRIDE: usize = SOURCE_WIDTH / 2;
 const CHRISTMAS: &[u8; SOURCE_STRIDE * SOURCE_HEIGHT] =
     include_bytes!("../../../epdpi-esp/assets/inkplate-christmas-gray.bin");
-const GRAYSCALE_TEST: &[u8; SOURCE_STRIDE * SOURCE_HEIGHT] =
-    include_bytes!("../../../epdpi-esp/assets/inkplate-departures-gray.bin");
 
 pub(super) fn log_scan_timing(timing: FullRefreshTiming) {
     println!(
@@ -28,37 +24,25 @@ pub(super) fn log_scan_timing(timing: FullRefreshTiming) {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ExampleImage {
     Christmas,
-    GrayscaleTest,
     #[cfg(feature = "library-refresh")]
     Native,
-    #[cfg(feature = "comparison-refresh")]
-    LightShades,
 }
 
 impl ExampleImage {
     const fn name(self) -> &'static str {
         match self {
             Self::Christmas => "Christmas",
-            Self::GrayscaleTest => "grayscale test image",
             #[cfg(feature = "library-refresh")]
             Self::Native => "native-resolution test chart",
-            #[cfg(feature = "comparison-refresh")]
-            Self::LightShades => "light-shade test (5, 6, 7, 5, 6, 7 from left to right)",
         }
     }
 
     fn draw(self, fb: &mut EpdFrameBuffer<'_, Ed052tc4>) {
         let source = match self {
             Self::Christmas => CHRISTMAS,
-            Self::GrayscaleTest => GRAYSCALE_TEST,
             #[cfg(feature = "library-refresh")]
             Self::Native => {
                 draw_native(fb);
-                return;
-            }
-            #[cfg(feature = "comparison-refresh")]
-            Self::LightShades => {
-                draw_light_shades(fb);
                 return;
             }
         };
@@ -111,24 +95,6 @@ fn draw_native(fb: &mut EpdFrameBuffer<'_, Ed052tc4>) {
     }
 }
 
-#[cfg(feature = "comparison-refresh")]
-fn draw_light_shades(fb: &mut EpdFrameBuffer<'_, Ed052tc4>) {
-    // These are the physical shades in the sky strip of the departure image.
-    // Repeat the sequence to compare each shade over two different areas.
-    const SHADES: [u8; 6] = [5, 6, 7, 5, 6, 7];
-    const STRIDE: usize = Ed052tc4::FB_STRIDE_BYTES;
-    let mut row = [0; STRIDE];
-    for (band, shade) in SHADES.into_iter().enumerate() {
-        let start = band * STRIDE / SHADES.len();
-        let end = (band + 1) * STRIDE / SHADES.len();
-        let gray4 = shade * 2;
-        row[start..end].fill((gray4 << 4) | gray4);
-    }
-    for dest in fb.as_bytes_mut().chunks_exact_mut(STRIDE) {
-        dest.copy_from_slice(&row);
-    }
-}
-
 fn white_psram(psram: &mut Psram, required: usize) -> Option<(&mut [u8], usize)> {
     let (ptr, capacity) = psram.raw_parts();
     if ptr.is_null() || capacity < required {
@@ -142,36 +108,6 @@ fn white_psram(psram: &mut Psram, required: usize) -> Option<(&mut [u8], usize)>
         core::slice::from_raw_parts_mut(ptr, required)
     };
     Some((bytes, capacity))
-}
-
-#[cfg(feature = "comparison-refresh")]
-pub(super) fn clear_buffer(psram: &mut Psram) -> Option<&mut [u8]> {
-    white_psram(psram, Ed052tc4::FB_BYTES).map(|(bytes, _)| bytes)
-}
-
-// Diagnostic-only profile. Run one cycle of Soldered's Inkplate 5V2
-// burnInClean(), then the normal discharge pass and verified power-off.
-#[cfg(feature = "comparison-refresh")]
-pub(super) struct RecoveryClear;
-
-#[cfg(feature = "comparison-refresh")]
-impl EpdPanel for RecoveryClear {
-    const WIDTH: u32 = Ed052tc4::WIDTH;
-    const HEIGHT: u32 = Ed052tc4::HEIGHT;
-    const COLOR_MODE: epdpi::ColorMode = Ed052tc4::COLOR_MODE;
-    const LINE_PADDING: usize = Ed052tc4::LINE_PADDING;
-    const WAVEFORM_LUT: &'static [u8] = Ed052tc4::WAVEFORM_LUT;
-    const POST_REFRESH_CODE: DriveCode = Ed052tc4::POST_REFRESH_CODE;
-    const CLEAR_SEQUENCE: &'static [(DriveCode, usize)] = &[
-        (DriveCode::Darken, 21),
-        (DriveCode::Hold, 1),
-        (DriveCode::Lighten, 12),
-        (DriveCode::Hold, 1),
-        (DriveCode::Darken, 21),
-        (DriveCode::Hold, 1),
-        (DriveCode::Lighten, 12),
-        (DriveCode::Hold, 1),
-    ];
 }
 
 pub(super) fn image_buffers(

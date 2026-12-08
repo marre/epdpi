@@ -6,9 +6,11 @@
 //! Ordinary construction leaves panel power locked: `set_power(true)` returns
 //! `HardwareNotValidated` before any panel signals are clocked. The
 //! underlying PMIC controller's high-voltage `enable` remains crate-private.
-//! The `inkplate-full-refresh` feature and explicit `with_full_refresh()`
-//! opt in to the supervised library path. The current build requires the
-//! prepared-start HAL patch used by the board firmware.
+//! Use `esp32,inkplate-direct-full-refresh` and explicit `with_full_refresh()`
+//! for the hardware-tested blocking full-refresh path, with the stock pinned
+//! esp-hal. The legacy `inkplate-full-refresh` feature alone is retained for
+//! patched-HAL comparisons. The caller must provide boot preflight, exclusive
+//! peripherals, bounded I2C operations and a watchdog as in the board example.
 //!
 //! `prepare_low_voltage()` is a separate, explicit operation that sets
 //! CKV/SPH/LE idle levels, reads PMIC standby registers with off indicators
@@ -23,13 +25,16 @@
 //!
 //! The CKV/SPV/SPH/LE microsecond delays call `esp_hal::delay::Delay`,
 //! whose elapsed-time loop **busy-waits** on classic ESP32 in blocking
-//! and async builds alike. Host builds use a no-op delay only in the
-//! permanently HV-locked simulation path. No hardware timing validation.
+//! and async builds alike. Host builds use a no-op delay for simulated
+//! hardware. The direct full-refresh path is blocking only; the four
+//! explicit CKV low guards have successful optical validation, not
+//! instrumented measurements of panel-side pulse widths.
 //!
 //! Failure in a signal or DMA transfer latches a bus fault and prevents
 //! further scanning. It makes a best-effort power shutdown. Software
-//! cancellation/reset can still interrupt cleanup; physical validation is
-//! required before enabling any panel bias supplies.
+//! cancellation/reset can still interrupt cleanup. The caller must verify
+//! off-state and follow the board recovery procedure. Optical validation
+//! does not establish physical rail voltages or electrical safety margins.
 
 use embedded_hal::digital::OutputPin;
 #[cfg(feature = "blocking")]

@@ -18,8 +18,9 @@ required-features = ["dma-check"]
 
 [features]
 default = []
-library-refresh = ["prepared-row-check", "dep:epdpi", "epdpi-esp/inkplate-full-refresh"]
-direct-library-refresh = ["library-refresh", "epdpi-esp/inkplate-direct-full-refresh"]
+library-refresh = ["prepared-row-check", "dep:epdpi", "epdpi-esp/inkplate-direct-full-refresh"]
+# Historical spelling; both names build the same stock-HAL example.
+direct-library-refresh = ["library-refresh"]
 comparison-refresh = ["prepared-row-check", "dep:epdpi", "epdpi-esp/inkplate-full-refresh", "epdpi-esp/inkplate-mono-refresh"]
 dma-check = []
 board-row-check = ["epdpi-esp/inkplate-row-diagnostic"]

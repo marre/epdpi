@@ -29,7 +29,7 @@ pub(super) fn log_scan_timing(timing: FullRefreshTiming) {
 pub(super) enum ExampleImage {
     Christmas,
     GrayscaleTest,
-    #[cfg(feature = "direct-library-refresh")]
+    #[cfg(feature = "library-refresh")]
     Native,
     #[cfg(feature = "comparison-refresh")]
     LightShades,
@@ -40,7 +40,7 @@ impl ExampleImage {
         match self {
             Self::Christmas => "Christmas",
             Self::GrayscaleTest => "grayscale test image",
-            #[cfg(feature = "direct-library-refresh")]
+            #[cfg(feature = "library-refresh")]
             Self::Native => "native-resolution test chart",
             #[cfg(feature = "comparison-refresh")]
             Self::LightShades => "light-shade test (5, 6, 7, 5, 6, 7 from left to right)",
@@ -51,7 +51,7 @@ impl ExampleImage {
         let source = match self {
             Self::Christmas => CHRISTMAS,
             Self::GrayscaleTest => GRAYSCALE_TEST,
-            #[cfg(feature = "direct-library-refresh")]
+            #[cfg(feature = "library-refresh")]
             Self::Native => {
                 draw_native(fb);
                 return;
@@ -82,7 +82,7 @@ impl ExampleImage {
 /// Deliberately use independent pixels on every row and column, rather
 /// than expanding the 640x360 artwork. Include a grayscale ramp, 1/2/4
 /// pixel line pairs, checkerboards and asymmetric registration marks.
-#[cfg(feature = "direct-library-refresh")]
+#[cfg(feature = "library-refresh")]
 fn draw_native(fb: &mut EpdFrameBuffer<'_, Ed052tc4>) {
     for y in 0..Ed052tc4::HEIGHT {
         for x in 0..Ed052tc4::WIDTH {

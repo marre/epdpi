@@ -1,4 +1,37 @@
-# Inkplate 5 Gen 2 — Rust board bring-up firmware
+# Inkplate 5 Gen 2 Rust board example and bring-up diagnostics
+
+## Recommended full-refresh build
+
+The native-resolution chart and its inverse completed on one bus on 0e94f96:
+first refresh 3,423,613 us (scan 2,492,517 us); second 3,420,636 us
+(scan 2,492,975 us). Both completed 58 frames with verified shutdown,
+and the framebuffer record was verified before the second ramp and at
+completion. The operator judged both images successful.
+
+The normal framebuffer example now builds with the unmodified pinned
+esp-hal. From this directory:
+
+```sh
+bash build-prepared-row-check.sh library-refresh
+espflash flash --monitor target/inkplate5v2-library-christmas.elf
+```
+
+Arm `ARM DIRECT LIBRARY CHRISTMAS` or `ARM DIRECT LIBRARY NATIVE`.
+The native mode offers a separately armed `ARM DIRECT NATIVE INVERT`
+after successful shutdown. The old direct-library-refresh build spelling
+is still an alias (with its historical output filename). The separate
+comparison-refresh mode retains the old patched-HAL comparisons.
+The sections below preserve the chronological diagnostic history;
+older patched library-refresh build instructions and ARM LIBRARY
+CHRISTMAS commands there are historical, except in comparison-refresh.
+
+The tested blocking driver supports full clear and eight-level grayscale
+full refresh. Async, partial refresh and physical signal measurements
+remain outside the hardware validation. No power checks, watchdog,
+waveform, scan timing or library implementation changed in this
+promotion. Historical diagnostics are still present; remove them in a
+separate reviewed cleanup rather than changing the proven path at once.
+
 
 Experimental classic ESP32 WROVER-E (Inkplate 5V2 / ED052TC4) firmware linking
 `epdpi-esp`'s real Inkplate board/power implementation.

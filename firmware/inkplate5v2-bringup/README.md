@@ -580,6 +580,35 @@ previous image disappears and the panel becomes clean white.
 Stop on any timeout, abnormal display behavior, or unverified
 shutdown; do not immediately retry or change the waveform.
 
+### Comparative vendor/Rust trace after failed fast clear
+
+Hardware 8a170c3: 49 guarded vendor-style powered clear frames,
+23,347–23,489 us/frame, total 1,433,947 us, verified awake-off
+shutdown; the operator still saw dim remnants of the grayscale
+ramp. Matching frame speed and pad counts did not establish
+optical equivalence. Do not remove rail checks or change timing
+or voltages on this evidence alone.
+
+The separate Soldered instrumented artifact records active PMIC
+registers, frame-start duration, frame duration, between-frame
+gap and four row timestamps in each of the first two cleaning
+frames, printed only after display(false). The original stock
+artifact remains unchanged. First confirm that the instrumented
+Soldered grayscale result is still good.
+
+The Rust `ARM VENDOR TRACE POWERED` command runs the same guarded
+49-frame clear with one non-destructive active PMIC register
+snapshot and comparable CPU timestamps. It keeps existing
+watchdog, timeouts, rail checks and verified shutdown. Use after
+CI and review, starting with the vendor grayscale image. Trace
+fields are register values and CPU times, not analog measurements.
+Vendor row timestamps surround sendDataI2S and vscan_end; Rust
+timestamps surround callbacks within the sender, so use successive
+row interval and frame gate/gap measurements rather than treating
+individual substage durations as identical. No drive sequence or
+configuration changes. The original bitmap-clean fallback is intact.
+The new trace may perturb timing; record appearance and full log.
+
 ### One-row GPIO pulse probe
 
 Build with `bash build-prepared-row-check.sh clock-probe` and flash

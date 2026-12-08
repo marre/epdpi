@@ -1240,6 +1240,21 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
         result.map(|_| ())
     }
 
+    /// One diagnostic-only live register snapshot; does not read the
+    /// read-to-clear interrupt registers or change any rail setting.
+    #[cfg(feature = "inkplate-direct-image-powered")]
+    pub(crate) async fn trace_live_pmic(&mut self) -> Result<[u8; 9], PowerError<I2C::Error>> {
+        self.verify_live_rails().await?;
+        let mut values = [0; 9];
+        for (value, reg) in values.iter_mut().zip([
+            PMIC_ENABLE, PMIC_VADJ, PMIC_VCOM1, PMIC_VCOM2,
+            PMIC_UPSEQ0, PMIC_UPSEQ1, PMIC_DWNSEQ0, PMIC_DWNSEQ1, PMIC_PWRGOOD,
+        ]) {
+            *value = self.read(PMIC_ADDR, reg).await?;
+        }
+        Ok(values)
+    }
+
     async fn verify_live_rails_inner(
         &mut self,
         output_enabled: bool,

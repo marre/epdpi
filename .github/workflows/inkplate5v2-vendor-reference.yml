@@ -70,6 +70,34 @@ jobs:
             arduino-cli version
           } > artifact/BUILD.txt
           (cd artifact && sha256sum inkplate5v2-vendor-reference.bin InkplateReference.ino BUILD.txt README.md > SHA256SUMS)
+      - name: Build separate instrumented reference
+        run: |
+          set -euo pipefail
+          fqbn=$(arduino-cli board listall --format json | python3 -c 'import json,sys; b=[x["fqbn"] for x in json.load(sys.stdin)["boards"] if x["name"] == "Soldered Inkplate 5V2"]; assert len(b)==1; print(b[0])')
+          mkdir -p "$RUNNER_TEMP/InkplateTrace" "$RUNNER_TEMP/vendor-trace-build" trace-artifact
+          cp firmware/inkplate5v2-vendor-reference/InkplateReference/InkplateReference.ino "$RUNNER_TEMP/InkplateTrace/InkplateTrace.ino"
+          python3 firmware/inkplate5v2-vendor-reference/instrument-clean.py "$RUNNER_TEMP/InkplateLibrary" "$RUNNER_TEMP/InkplateTrace/InkplateTrace.ino"
+          git -C "$RUNNER_TEMP/InkplateLibrary" diff --check
+          git -C "$RUNNER_TEMP/InkplateLibrary" diff > trace-artifact/vendor-instrumentation.patch
+          arduino-cli compile --fqbn "$fqbn" --library "$RUNNER_TEMP/InkplateLibrary" --output-dir "$RUNNER_TEMP/vendor-trace-build" "$RUNNER_TEMP/InkplateTrace"
+          cp "$RUNNER_TEMP/vendor-trace-build/InkplateTrace.ino.bin" trace-artifact/inkplate5v2-vendor-trace.bin
+          cp "$RUNNER_TEMP/InkplateTrace/InkplateTrace.ino" trace-artifact/
+          cp artifact/README.md artifact/BUILD.txt trace-artifact/
+          echo 'Instrumented variant; see vendor-instrumentation.patch' >> trace-artifact/BUILD.txt
+          python3 - <<'PY'
+          from pathlib import Path
+          b = Path("trace-artifact/inkplate5v2-vendor-trace.bin").read_bytes()
+          assert len(b) > 24 and b[0] == 0xe9 and int.from_bytes(b[12:14], "little") == 0
+          assert len(b) <= 0x3f0000
+          PY
+          (cd trace-artifact && sha256sum inkplate5v2-vendor-trace.bin InkplateTrace.ino vendor-instrumentation.patch BUILD.txt README.md > SHA256SUMS)
+      - name: Upload instrumented reference
+        uses: actions/upload-artifact@v4
+        with:
+          name: inkplate5v2-vendor-trace
+          path: trace-artifact/
+          if-no-files-found: error
+          retention-days: 30
       - name: Upload application image and provenance
         uses: actions/upload-artifact@v4
         with:

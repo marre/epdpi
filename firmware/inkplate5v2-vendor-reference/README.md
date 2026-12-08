@@ -67,3 +67,19 @@ espflash flash --monitor target/inkplate5v2-direct-image-powered.elf
 
 Do not arm another Rust powered test until the optical reference has been
 assessed.
+
+## Instrumented reference (separate artifact)
+
+The original stock reference is still built unchanged. The separate
+`inkplate5v2-vendor-trace` artifact adds CPU timestamps and a single
+read-only active PMIC snapshot to the vendor clean loop. Flash its
+application binary by the same verified partition procedure above, using
+`inkplate5v2-vendor-trace.bin`, and arm `ARM VENDOR GRAY` once. The
+instrumented result must still look good before drawing conclusions.
+The report follows display(false); no serial output is added during
+scanning. The snapshot does not measure voltages or certify rail state;
+0xFF may indicate an I2C read error in the vendor API. Frame timings
+include the 230 us settle. Row times are relative to frame start; vendor
+send-return includes link stop. Only four rows of each of the first two
+clean frames are timed. No waveform, pin, PMIC setting or delay changes
+are intentionally made, but instrumentation itself adds overhead.

@@ -305,6 +305,21 @@ pub struct MonoDryTiming {
     pub bitmap_clean_frames: usize,
     pub bitmap_clean_min_us: u64,
     pub bitmap_clean_max_us: u64,
+    /// Optional explicit vendor-style scan trace; all logging after shutdown.
+    pub vendor_trace: Option<VendorClearTrace>,
+}
+
+/// CPU-observed diagnostics, not electrical measurements.
+#[derive(Debug)]
+pub struct VendorClearTrace {
+    /// Live PMIC ENABLE,VADJ,VCOM1,VCOM2,UPSEQ0/1,DWNSEQ0/1,PG.
+    pub pmic: [u8; 9],
+    /// For each clear frame: gate-start duration, frame duration, gap since
+    /// previous frame (including power checks). All in microseconds.
+    pub frames: [[u64; 3]; 49],
+    /// First four rows of first two frames, relative to frame start:
+    /// start callback, EOF callback, latch complete (not physical edges).
+    pub rows: [[[u64; 3]; 4]; 2],
 }
 
 type ScanResult<I, P, T> = Result<MonoDryTiming, Inkplate5v2BusError<I, P, T>>;
@@ -529,6 +544,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             bitmap_clean_frames: 0,
             bitmap_clean_min_us: u64::MAX,
             bitmap_clean_max_us: 0,
+            vendor_trace: None,
         };
         for (pass, repeat) in sequence {
             let varies_by_row = match pass {
@@ -638,7 +654,7 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             return Err(Inkplate5v2BusError::Faulted);
         }
         self.diagnostic_uninstrumented = true;
-        let result = self.prepare_logic_row_diagnostic().and_then(|()| self.scan_vendor_clear(false, guarded, begin_capture, sample_row));
+        let result = self.prepare_logic_row_diagnostic().and_then(|()| self.scan_vendor_clear(false, guarded, None, begin_capture, sample_row));
         let shutdown = self.shutdown_panel();
         self.faulted = true;
         shutdown.and(result)
@@ -649,6 +665,17 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     /// waveforms or unguarded powered row timing.
     #[cfg(feature = "inkplate-direct-image-powered")]
     pub fn check_vendor_clear_powered(&mut self) -> MonoRefreshCheck<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
+        self.run_vendor_clear_powered(false)
+    }
+
+    /// Same guarded clear, with explicit CPU timing and live PMIC readbacks.
+    #[cfg(feature = "inkplate-direct-image-powered")]
+    pub fn check_vendor_clear_trace(&mut self) -> MonoRefreshCheck<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
+        self.run_vendor_clear_powered(true)
+    }
+
+    #[cfg(feature = "inkplate-direct-image-powered")]
+    fn run_vendor_clear_powered(&mut self, trace: bool) -> MonoRefreshCheck<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
         if self.faulted {
             return MonoRefreshCheck {
                 scan: Err(Inkplate5v2BusError::Faulted),
@@ -656,8 +683,18 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             };
         }
         self.diagnostic_uninstrumented = true;
-        let scan = self.prepare_powered_refresh().and_then(|()|
-            self.scan_vendor_clear(true, true, || {}, || {}));
+        let scan = self.prepare_powered_refresh().and_then(|()| {
+            let evidence = if trace {
+                Some(VendorClearTrace {
+                    pmic: self.power.trace_live_pmic().map_err(Inkplate5v2BusError::Power)?,
+                    frames: [[0; 3]; 49],
+                    rows: [[[0; 3]; 4]; 2],
+                })
+            } else {
+                None
+            };
+            self.scan_vendor_clear(true, true, evidence, || {}, || {})
+        });
         let shutdown = if self.power.state() == super::PowerState::Uninitialized {
             Ok(())
         } else {
@@ -671,6 +708,7 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         &mut self,
         powered: bool,
         guarded: bool,
+        trace: Option<VendorClearTrace>,
         mut begin_capture: impl FnMut(),
         mut sample_row: impl FnMut(),
     ) -> ScanResult<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
@@ -691,7 +729,9 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             bitmap_clean_frames: 0,
             bitmap_clean_min_us: u64::MAX,
             bitmap_clean_max_us: 0,
+            vendor_trace: trace,
         };
+        let mut previous_end = None;
         for (pass, repeat) in clear_passes() {
             let row = PackedMonoRow::new(&pass.row(MonoPattern::Checkerboard, 0))
                 .map_err(|_| Inkplate5v2BusError::RowLength)?;
@@ -703,7 +743,12 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                 // Include frame-start/staging work in the remaining budget.
                 // One copy/descriptor per frame, not per physical row.
                 self.tx.stage_packed_row(&row).map_err(Inkplate5v2BusError::Dma)?;
+                let gate_start = self.power.now_us();
                 self.start_frame_inner()?;
+                let gate_end = self.power.now_us();
+                let mut trace_row = 0usize;
+                let frame = timing.passes;
+                let trace_on = timing.vendor_trace.is_some() && frame < 2;
                 let mut samples_left = if !powered && guarded && timing.passes == 0 { 4 } else { 0 };
                 if samples_left != 0 {
                     begin_capture();
@@ -724,10 +769,22 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                 self.tx.tx.send_vendor_uniform_frame(esp_hal::time::Duration::from_micros(frame_budget_us), |edge| {
                     match edge {
                         VendorEdge::Start => {
+                            if trace_on && trace_row < 4 {
+                                if let Some(t) = timing.vendor_trace.as_mut() {
+                                    t.rows[frame][trace_row][0] = profile_now_us().saturating_sub(gate_start);
+                                }
+                            }
                             pins.sph.set_low()?;
                             pins.ckv.set_high()
                         }
-                        VendorEdge::Eof => pins.sph.set_high(),
+                        VendorEdge::Eof => {
+                            if trace_on && trace_row < 4 {
+                                if let Some(t) = timing.vendor_trace.as_mut() {
+                                    t.rows[frame][trace_row][1] = profile_now_us().saturating_sub(gate_start);
+                                }
+                            }
+                            pins.sph.set_high()
+                        },
                         VendorEdge::Latch => {
                             pins.ckv.set_low()?;
                             if guarded { delay.delay_micros(1); }
@@ -735,6 +792,12 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                             if guarded { delay.delay_micros(1); }
                             pins.le.set_low()?;
                             if guarded { delay.delay_micros(1); }
+                            if trace_on && trace_row < 4 {
+                                if let Some(t) = timing.vendor_trace.as_mut() {
+                                    t.rows[frame][trace_row][2] = profile_now_us().saturating_sub(gate_start);
+                                }
+                                trace_row += 1;
+                            }
                             if samples_left != 0 {
                                 sample_row();
                                 samples_left -= 1;
@@ -749,7 +812,16 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                 // Only mark all rows complete after successful bounded DMA.
                 self.completed_rows = INKPLATE5V2_ROWS;
                 self.end_frame_inner()?;
-                let elapsed = self.power.now_us().saturating_sub(start);
+                let end = self.power.now_us();
+                let elapsed = end.saturating_sub(start);
+                if let Some(t) = timing.vendor_trace.as_mut() {
+                    if let Some(slot) = t.frames.get_mut(frame) {
+                        *slot = [gate_end.saturating_sub(gate_start),
+                            end.saturating_sub(gate_start),
+                            previous_end.map_or(0, |p| gate_start.saturating_sub(p))];
+                    }
+                }
+                previous_end = Some(end);
                 timing.passes += 1;
                 timing.min_pass_us = timing.min_pass_us.min(elapsed);
                 timing.max_pass_us = timing.max_pass_us.max(elapsed);

@@ -476,12 +476,13 @@ fn main() -> ! {
 
         #[cfg(feature = "direct-image-powered")]
         #[derive(Clone, Copy, Debug)]
-        enum DirectImage { Clear, Grayscale, Christmas, Bands, BandsPaced, MonoBands, MonoDrive, BandsBitmap, BandsBitmapClean, VendorClear }
+        enum DirectImage { Clear, Grayscale, Christmas, Bands, BandsPaced, MonoBands, MonoDrive, BandsBitmap, BandsBitmapClean, VendorClear, VendorTrace }
         #[cfg(feature = "direct-image-powered")]
         let direct_image = {
             let commands = [
                 ("ARM DIRECT CLEAR POWERED", DirectImage::Clear),
                 ("ARM VENDOR CLEAR POWERED", DirectImage::VendorClear),
+                ("ARM VENDOR TRACE POWERED", DirectImage::VendorTrace),
                 ("ARM DIRECT GRAYSCALE", DirectImage::Grayscale),
                 ("ARM DIRECT CHRISTMAS", DirectImage::Christmas),
                 ("ARM DIRECT BANDS", DirectImage::Bands),
@@ -852,6 +853,7 @@ fn main() -> ! {
                     DirectImage::MonoBands | DirectImage::MonoDrive => bus.check_direct_mono_bands(),
                     DirectImage::Clear => bus.check_direct_clear_powered(),
                     DirectImage::VendorClear => bus.check_vendor_clear_powered(),
+                    DirectImage::VendorTrace => bus.check_vendor_clear_trace(),
                 };
                 (check.scan, check.shutdown)
             };
@@ -906,7 +908,7 @@ fn main() -> ! {
                 || bus.power().pmic_fault_snapshot().awake_off_verified;
             #[cfg(feature = "direct-image-powered")]
             let expected_passes = match direct_image {
-                DirectImage::Clear | DirectImage::VendorClear => 49,
+                DirectImage::Clear | DirectImage::VendorClear | DirectImage::VendorTrace => 49,
                 DirectImage::MonoBands | DirectImage::MonoDrive => 53,
                 _ => 58,
             };
@@ -916,6 +918,18 @@ fn main() -> ! {
                 (Ok(timing), Ok(snapshot)) if !snapshot.pgood_pin_high() && !snapshot.clock_enabled()
                     && awake_off_verified && (!cfg!(feature = "direct-clear-dry") || timing.passes == expected_passes) => {
                     let row = &timing.row_timing;
+                    if let Some(trace) = &timing.vendor_trace {
+                        esp_println::println!("TRACE live PMIC regs [01,02,03,04,09,0A,0B,0C,0F]: {:02X?}", trace.pmic);
+                        esp_println::println!("TRACE frames (gate_us, frame_us, gap_us):");
+                        for (i, frame) in trace.frames.iter().enumerate() {
+                            esp_println::println!("TRACE frame {i}: {frame:?}");
+                        }
+                        for (f, rows) in trace.rows.iter().enumerate() {
+                            for (r, row) in rows.iter().enumerate() {
+                                esp_println::println!("TRACE row {f}/{r}: start_callback/EOF_callback/latch_complete us={row:?}");
+                            }
+                        }
+                    }
                     if timing.gray_phase_us.iter().any(|&us| us != 0) {
                         esp_println::println!("Grayscale phase durations (us): {:?}", timing.gray_phase_us);
                     }
@@ -953,7 +967,7 @@ fn main() -> ! {
                     let (kind, status) = (
                         match direct_image {
                             DirectImage::Clear => "direct clear powered",
-                            DirectImage::VendorClear => "guarded vendor clear powered",
+                            DirectImage::VendorClear | DirectImage::VendorTrace => "guarded vendor clear powered",
                             DirectImage::MonoBands | DirectImage::MonoDrive => "direct monochrome bands powered",
                             _ => "direct grayscale powered",
                         },

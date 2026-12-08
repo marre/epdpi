@@ -1148,3 +1148,31 @@ CHRISTMAS after CI and review. Expect 58 frames with an optically
 correct image and verified shutdown. Report complete timing. The new
 public combination still needs hardware validation, although the
 underlying scanner was validated separately. Do not retry on a fault.
+
+### Fast public refresh verified; native detail and bus reuse test
+
+Hardware 28cac8b ARM DIRECT LIBRARY CHRISTMAS looked good; complete
+refresh 3410151 us, scan 2480993 us, 58 frames (30517–109662 us),
+awake PMIC off and verified shutdown. The repeated-frame transport
+reduced scan time by 884376 us from 6d98f1f and by 37.4% from the
+original public path. No further performance changes in this test.
+
+The direct-library-refresh example now also accepts ARM DIRECT LIBRARY
+NATIVE. It draws a generated 1280x720 Gray4 chart without upscaling.
+From top to bottom: eight gray bands (80 rows); vertical, horizontal
+and checkerboard line pairs, each with 1-pixel patterns in the left
+half, 2-pixel patterns in the next quarter and 4-pixel patterns in the
+right quarter; white bottom with asymmetric black corner/line marks.
+The 1-pixel patterns may visually merge at normal viewing distance.
+Inspect positioning, orientation, shades and fine detail up close.
+After a successful first refresh with verified shutdown, 58 frames
+and matching recorded framebuffer, the firmware offers ARM DIRECT
+NATIVE INVERT within 60 seconds. It inverts every pixel and performs
+one second refresh on the same bus (no reboot or transport rebuild),
+with the same previous-image buffer and fresh 10 s watchdog. No
+second ramp if any verification fails or the command is not received.
+The final status also verifies the framebuffer record. No third
+refresh or automatic repetition. Existing Christmas command remains.
+No library timing, waveform or power changes in this validation step.
+After CI/review, use the same direct-library-refresh build. Report both
+optical results and both serial status blocks; stop on any failure.

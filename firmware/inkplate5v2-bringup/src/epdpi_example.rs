@@ -29,6 +29,8 @@ pub(super) fn log_scan_timing(timing: FullRefreshTiming) {
 pub(super) enum ExampleImage {
     Christmas,
     GrayscaleTest,
+    #[cfg(feature = "direct-library-refresh")]
+    Native,
     #[cfg(feature = "comparison-refresh")]
     LightShades,
 }
@@ -38,6 +40,8 @@ impl ExampleImage {
         match self {
             Self::Christmas => "Christmas",
             Self::GrayscaleTest => "grayscale test image",
+            #[cfg(feature = "direct-library-refresh")]
+            Self::Native => "native-resolution test chart",
             #[cfg(feature = "comparison-refresh")]
             Self::LightShades => "light-shade test (5, 6, 7, 5, 6, 7 from left to right)",
         }
@@ -47,6 +51,11 @@ impl ExampleImage {
         let source = match self {
             Self::Christmas => CHRISTMAS,
             Self::GrayscaleTest => GRAYSCALE_TEST,
+            #[cfg(feature = "direct-library-refresh")]
+            Self::Native => {
+                draw_native(fb);
+                return;
+            }
             #[cfg(feature = "comparison-refresh")]
             Self::LightShades => {
                 draw_light_shades(fb);
@@ -66,6 +75,38 @@ impl ExampleImage {
                     fb.set_pixel(x + 3, y + dy, right);
                 }
             }
+        }
+    }
+}
+
+/// Deliberately use independent pixels on every row and column, rather
+/// than expanding the 640x360 artwork. Include a grayscale ramp, 1/2/4
+/// pixel line pairs, checkerboards and asymmetric registration marks.
+#[cfg(feature = "direct-library-refresh")]
+fn draw_native(fb: &mut EpdFrameBuffer<'_, Ed052tc4>) {
+    for y in 0..Ed052tc4::HEIGHT {
+        for x in 0..Ed052tc4::WIDTH {
+            let shade = match y {
+                0..=79 => (x / 160) as u8 * 2,
+                80..=279 => {
+                    let pitch = if x < 640 { 1 } else if x < 960 { 2 } else { 4 };
+                    if (x / pitch) % 2 == 0 { 0 } else { 15 }
+                }
+                280..=479 => {
+                    let pitch = if x < 640 { 1 } else if x < 960 { 2 } else { 4 };
+                    if (y / pitch) % 2 == 0 { 0 } else { 15 }
+                }
+                480..=639 => {
+                    let pitch = if x < 640 { 1 } else if x < 960 { 2 } else { 4 };
+                    if ((x / pitch) + (y / pitch)) % 2 == 0 { 0 } else { 15 }
+                }
+                _ => {
+                    if x < 32 || (x >= 1216 && y >= 680) || (y == 700 && x < 640) {
+                        0
+                    } else { 15 }
+                }
+            };
+            fb.set_pixel(x, y, shade);
         }
     }
 }

@@ -533,12 +533,33 @@ fn main() -> ! {
             mode
         };
 
+        #[cfg(feature = "direct-library-refresh")]
+        let native_chart = {
+            let Some(native) = wait_for_arm(&mut arming_uart, &[
+                ("ARM DIRECT LIBRARY CHRISTMAS", false),
+                ("ARM DIRECT LIBRARY NATIVE", true),
+            ]) else {
+                esp_println::println!("Arming cancelled. Halted.");
+                halt();
+            };
+            native
+        };
+
+        #[cfg(feature = "direct-library-refresh")]
+        let library_image = if native_chart {
+            epdpi_example::ExampleImage::Native
+        } else {
+            epdpi_example::ExampleImage::Christmas
+        };
+        #[cfg(all(feature = "library-refresh", not(feature = "direct-library-refresh")))]
+        let library_image = epdpi_example::ExampleImage::Christmas;
+
         #[cfg(feature = "library-refresh")]
         let mut psram = esp_hal::psram::Psram::new(peripherals.PSRAM, Default::default());
         #[cfg(feature = "library-refresh")]
         let Some((frame, previous)) = epdpi_example::image_buffers(
             &mut psram,
-            epdpi_example::ExampleImage::Christmas,
+            library_image,
         ) else {
             esp_println::println!("PSRAM unavailable or too small for both framebuffers. Halted.");
             halt();
@@ -561,11 +582,14 @@ fn main() -> ! {
             let timeout = Duration::from_secs(10);
             #[cfg(feature = "direct-image-powered")]
             let timeout = Duration::from_secs(8);
-            #[cfg(not(any(feature = "comparison-refresh", feature = "mono-first-refresh", feature = "clock-probe", feature = "direct-image-powered", all(feature = "direct-clear-dry", not(feature = "direct-clear-powered")))))]
+            #[cfg(feature = "direct-library-refresh")]
             let timeout = {
-                let (command, timeout) = if cfg!(feature = "direct-library-refresh") {
-                    ("ARM DIRECT LIBRARY CHRISTMAS", Duration::from_secs(10))
-                } else if cfg!(feature = "library-refresh") {
+                esp_println::println!("Starting armed EpdDisplay refresh.");
+                Duration::from_secs(10)
+            };
+            #[cfg(not(any(feature = "direct-library-refresh", feature = "comparison-refresh", feature = "mono-first-refresh", feature = "clock-probe", feature = "direct-image-powered", all(feature = "direct-clear-dry", not(feature = "direct-clear-powered")))))]
+            let timeout = {
+                let (command, timeout) = if cfg!(feature = "library-refresh") {
                     ("ARM LIBRARY CHRISTMAS", Duration::from_secs(10))
                 } else if cfg!(feature = "direct-clear-powered") {
                     ("ARM DIRECT CLEAR POWERED", Duration::from_secs(8))
@@ -806,10 +830,12 @@ fn main() -> ! {
 
         #[cfg(feature = "library-refresh")]
         {
+            #[cfg(feature = "direct-library-refresh")]
+            let mut frame = frame;
             let Some((mut bus, passed)) = epdpi_example::update_panel(
                 bus.with_full_refresh(),
                 Some(&frame),
-                previous,
+                &mut *previous,
             ) else {
                 watchdog.disable();
                 halt();
@@ -817,17 +843,20 @@ fn main() -> ! {
             let final_snapshot = bus.inspect();
             watchdog.disable();
             epdpi_example::log_scan_timing(bus.full_refresh_timing());
-            match final_snapshot {
+            match &final_snapshot {
                 Ok(snapshot) => {
-                    log_snapshot(snapshot);
+                    log_snapshot(*snapshot);
                     if passed && !snapshot.pgood_pin_high() && !snapshot.clock_enabled()
                         && bus.power().pmic_fault_snapshot().awake_off_verified
                     {
-                        if cfg!(feature = "direct-library-refresh") {
-                            esp_println::println!("PASS: direct I2S EpdDisplay Christmas refresh; shutdown verified.");
+                        #[cfg(feature = "direct-library-refresh")]
+                        if native_chart {
+                            esp_println::println!("PASS: direct I2S EpdDisplay native chart; shutdown verified.");
                         } else {
-                            esp_println::println!("PASS: EpdDisplay Christmas refresh; shutdown verified.");
+                            esp_println::println!("PASS: direct I2S EpdDisplay Christmas refresh; shutdown verified.");
                         }
+                        #[cfg(not(feature = "direct-library-refresh"))]
+                        esp_println::println!("PASS: EpdDisplay Christmas refresh; shutdown verified.");
                     } else {
                         esp_println::println!("FAIL: EpdDisplay refresh or shutdown verification.");
                     }
@@ -836,6 +865,49 @@ fn main() -> ! {
             }
             if !passed {
                 esp_println::println!("PMIC fault evidence: {:?}", bus.power().pmic_fault_snapshot());
+            }
+            #[cfg(feature = "direct-library-refresh")]
+            if native_chart && passed && bus.full_refresh_timing().frames == 58
+                && bus.power().pmic_fault_snapshot().awake_off_verified
+                && matches!(final_snapshot, Ok(snapshot) if !snapshot.pgood_pin_high() && !snapshot.clock_enabled())
+                && previous == frame.as_bytes()
+            {
+                // Leave the first chart visible for inspection. No second
+                // ramp until explicitly armed, with all off checks passed.
+                if wait_for_arm(&mut arming_uart, &[("ARM DIRECT NATIVE INVERT", ())]).is_none() {
+                    esp_println::println!("Second refresh not armed. Halted with panel off.");
+                    halt();
+                }
+                for byte in frame.as_bytes_mut() {
+                    *byte = !*byte;
+                }
+                watchdog.enable();
+                watchdog.feed();
+                esp_println::println!("Starting second armed refresh on the same bus.");
+                let Some((mut bus, passed)) = epdpi_example::update_panel(
+                    bus, Some(&frame), &mut *previous,
+                ) else {
+                    watchdog.disable();
+                    halt();
+                };
+                let final_snapshot = bus.inspect();
+                watchdog.disable();
+                epdpi_example::log_scan_timing(bus.full_refresh_timing());
+                match final_snapshot {
+                    Ok(snapshot) => {
+                        log_snapshot(snapshot);
+                        if passed && !snapshot.pgood_pin_high() && !snapshot.clock_enabled()
+                            && bus.power().pmic_fault_snapshot().awake_off_verified
+                            && bus.full_refresh_timing().frames == 58
+                            && previous == frame.as_bytes()
+                        {
+                            esp_println::println!("PASS: second native refresh on same bus; shutdown and framebuffer record verified.");
+                        } else {
+                            esp_println::println!("FAIL: second native refresh or shutdown/record verification.");
+                        }
+                    }
+                    Err(error) => esp_println::println!("FAIL: second shutdown readback: {error:?}"),
+                }
             }
             halt();
         }

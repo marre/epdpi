@@ -1061,3 +1061,43 @@ especially white shade 7, and send the timing/verified shutdown.
 If successful, follow with ARM DIRECT CHRISTMAS on a separate boot
 for a nonuniform image. No claim yet that drawing is fixed. Do not
 remove power checks or optimize the scanner until those pass.
+
+### Direct I2S through the public framebuffer API
+
+Hardware a2b0ee4: ARM DIRECT BANDS produced super nice grayscale
+(58 passes, 27965–28211 us, total 1965345 us). ARM DIRECT CHRISTMAS
+looked fine (58 passes, 27935–62044 us, total 2274452 us; drawing
+phases 61560/62044/61707/61938/61714/61925/61704/61922/61707 us).
+Both verified awake PMIC off and shutdown. Neither used the slow
+bitmap-clean workaround. The mandatory vertical CKV low guards
+correct the optical failures on these tested fixed patterns.
+
+The opt-in inkplate-direct-full-refresh feature connects the existing
+EpdDisplay full-refresh API to the same direct I2S1 BCK route,
+EOF source-start release and automatic TX stop used by the successful
+fixed-image tests. The pinned upstream HAL is built without our patch.
+The existing public bus authorization, per-frame rail checks, row count,
+6 s scan deadline and shutdown/fault handling remain unchanged; the
+firmware arms its 10 s watchdog. The old patched-HAL example and fixed
+image diagnostics are retained separately. The new feature cannot be
+combined with the direct fixed-image diagnostics.
+
+After CI/review pass, build from firmware/inkplate5v2-bringup:
+
+```sh
+bash build-prepared-row-check.sh direct-library-refresh
+espflash flash --monitor target/inkplate5v2-direct-library-christmas.elf
+```
+
+Arm `ARM DIRECT LIBRARY CHRISTMAS` once. The existing public EpdDisplay
+example allocates two full-size 1280x720 Gray4 framebuffers in PSRAM
+and uses Quality16 (eight physical levels, nine drawing phases).
+The sample source art is still 640x360 upscaled, so this is not a
+native-resolution detail test. Expected 58 frames, correct image,
+verified shutdown. Host tests exercise two complete public refreshes
+and deadline fault cleanup; CI compiles the stock-HAL example.
+No claim of optical validation for this new integration until tested.
+If it fails, stop and preserve the log. Do not remove the watchdog
+or extend the deadline just to complete a failing test. Uniform-frame
+scanner optimization and diagnostic cleanup are intentionally deferred
+until the public path works on hardware.

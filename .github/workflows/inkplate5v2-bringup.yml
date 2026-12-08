@@ -132,6 +132,11 @@ jobs:
       - name: Build the epdpi Christmas framebuffer example
         working-directory: firmware/inkplate5v2-bringup
         run: bash build-prepared-row-check.sh library-refresh
+      - name: Test direct public framebuffer refresh with simulated hardware
+        run: cargo +stable test -p epdpi-esp --features inkplate-direct-full-refresh
+      - name: Build unpatched direct I2S public framebuffer example
+        working-directory: firmware/inkplate5v2-bringup
+        run: bash build-prepared-row-check.sh direct-library-refresh
       - name: Test combined HAL comparison features
         run: cargo +stable test -p epdpi-esp --features inkplate-mono-refresh,inkplate-full-refresh
       - name: Build patched HAL band comparison

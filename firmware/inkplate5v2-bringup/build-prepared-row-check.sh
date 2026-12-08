@@ -16,10 +16,11 @@ case "${1:-row}" in
     mono-dry-240) feature=mono-dry-240; image=inkplate5v2-mono-dry-240.elf ;;
     mono-first-refresh) feature=mono-first-refresh; image=inkplate5v2-first-refresh.elf ;;
     library-refresh) feature=library-refresh; image=inkplate5v2-library-christmas.elf ;;
+    direct-library-refresh) feature=direct-library-refresh; image=inkplate5v2-direct-library-christmas.elf ;;
     comparison-refresh) feature=comparison-refresh; image=inkplate5v2-image-comparison.elf ;;
-    *) printf 'Usage: %s [row|clock-probe|direct-clock-probe|direct-fast-probe|direct-stop-probe|direct-clear-dry|direct-clear-powered|direct-image-powered|direct-image-speed|mono-dry|mono-dry-240|mono-first-refresh|library-refresh|comparison-refresh]\n' "$0" >&2; exit 2 ;;
+    *) printf 'Usage: %s [row|clock-probe|direct-clock-probe|direct-fast-probe|direct-stop-probe|direct-clear-dry|direct-clear-powered|direct-image-powered|direct-image-speed|mono-dry|mono-dry-240|mono-first-refresh|library-refresh|direct-library-refresh|comparison-refresh]\n' "$0" >&2; exit 2 ;;
 esac
-if [[ "$feature" == direct-clock-probe || "$feature" == direct-fast-probe || "$feature" == direct-stop-probe || "$feature" == direct-clear-dry || "$feature" == direct-clear-powered || "$feature" == direct-image-powered ]]; then
+if [[ "$feature" == direct-clock-probe || "$feature" == direct-fast-probe || "$feature" == direct-stop-probe || "$feature" == direct-clear-dry || "$feature" == direct-clear-powered || "$feature" == direct-image-powered || "$feature" == direct-library-refresh ]]; then
     cargo +esp build --release --features "$feature" \
         --bin inkplate5v2-bringup --target xtensa-esp32-none-elf -Zbuild-std=core,alloc
     cp target/xtensa-esp32-none-elf/release/inkplate5v2-bringup "target/$image"

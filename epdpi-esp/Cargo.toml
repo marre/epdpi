@@ -53,6 +53,9 @@ inkplate-direct-image-powered = ["inkplate-direct-clear-powered"]
 inkplate-mono-dry = ["inkplate-prepared-start"]
 inkplate-mono-refresh = ["inkplate-mono-dry", "inkplate-bias-diagnostic"]
 inkplate-full-refresh = ["inkplate-prepared-start", "inkplate-bias-diagnostic"]
+# Opt-in public framebuffer refresh using the validated BCK/EOF/auto-stop
+# sender and the stock pinned HAL. Remains explicitly armed by the caller.
+inkplate-direct-full-refresh = ["inkplate-full-refresh", "inkplate-direct-i2s-stop"]
 defmt = ["dep:defmt", "epdpi/defmt"]
 # Classic ESP32 I2S1 8-bit parallel DMA transmitter.
 esp32 = ["dep:esp-hal", "esp-hal/esp32"]

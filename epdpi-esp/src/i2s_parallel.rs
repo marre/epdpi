@@ -113,8 +113,8 @@ pub fn pack_inkplate5v2_scanline(
         dma[base + 2] = reverse_drive_codes(logical[src]);
         dma[base + 3] = reverse_drive_codes(logical[src - 1]);
     }
-    // Although the vendor emits zero padding, the HAL still swaps the
-    // 16 trailing samples in four-byte words. Keep the helper correct for
+    // Use deterministic zero padding in normal rows; the vendor also
+    // works with zero padding. The HAL still swaps the trailing words. Keep the helper correct for
     // nonzero test patterns as well as production zero padding.
     pack_i2s1_scanline(
         &logical[PIXEL_BYTES..ROW_BYTES],
@@ -132,12 +132,15 @@ pub use hardware::{Esp32I2sTx, I2sTxError};
 pub(crate) mod reference_row;
 
 #[cfg(all(feature = "inkplate-direct-i2s", any(
-    feature = "inkplate-full-refresh",
+    all(feature = "inkplate-full-refresh", not(feature = "inkplate-direct-full-refresh")),
     feature = "inkplate-mono-refresh",
-    all(feature = "inkplate-bias-diagnostic", not(feature = "inkplate-direct-clear-powered")),
+    all(feature = "inkplate-bias-diagnostic", not(any(feature = "inkplate-direct-clear-powered", feature = "inkplate-direct-full-refresh"))),
     all(feature = "inkplate-mono-dry", not(feature = "inkplate-direct-clear-dry")),
 )))]
-compile_error!("Direct Inkplate I2S permits only logic diagnostics and the explicit one-shot powered clear");
+compile_error!("Direct Inkplate I2S requires an explicit compatible powered or logic-only feature");
+
+#[cfg(all(feature = "inkplate-direct-full-refresh", feature = "inkplate-direct-clear-dry"))]
+compile_error!("Build the direct framebuffer refresh separately from the fixed-image diagnostics");
 
 /// Logic-only PCNT snapshots for the completed direct row: before DMA,
 /// before TX, first observed EOF, after the SPH callback, after DMA stop.

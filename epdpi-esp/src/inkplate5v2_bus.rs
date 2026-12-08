@@ -167,7 +167,7 @@ impl Inkplate5v2Tx {
         Self {
             tx: crate::i2s_parallel::Esp32I2sTx::new(parallel, buffer),
             pins,
-            clock_signal: if cfg!(feature = "inkplate-direct-clear-powered") {
+            clock_signal: if cfg!(any(feature = "inkplate-direct-clear-powered", feature = "inkplate-direct-full-refresh")) {
                 esp_hal::gpio::OutputSignal::I2S1O_BCK
             } else {
                 esp_hal::gpio::OutputSignal::I2S1O_WS
@@ -176,7 +176,7 @@ impl Inkplate5v2Tx {
             #[cfg(feature = "inkplate-clock-probe")]
             probe_inputs: false,
             #[cfg(feature = "inkplate-clock-probe")]
-            reference_row: cfg!(feature = "inkplate-direct-clear-powered"),
+            reference_row: cfg!(any(feature = "inkplate-direct-clear-powered", feature = "inkplate-direct-full-refresh")),
             armed: false,
         }
     }
@@ -503,11 +503,15 @@ impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
     /// Opt in to powered full refreshes through the normal `EpdParallelBus` API.
     ///
     /// Call after the board's boot preflight, with the tested prepared-start
-    /// HAL in use. The caller must supervise the operation with a watchdog
-    /// and provide exclusive control of the board's peripherals.
+    /// HAL or the opt-in direct I2S transport. The caller must supervise
+    /// the operation with a watchdog and provide exclusive control of the
+    /// board's peripherals. Direct framebuffer integration still requires
+    /// hardware validation.
     #[cfg(feature = "inkplate-full-refresh")]
     pub fn with_full_refresh(mut self) -> Self {
         self.full_refresh_enabled = true;
+        #[cfg(feature = "inkplate-direct-full-refresh")]
+        { self.release_sph_on_eof = true; }
         self
     }
 
@@ -2125,6 +2129,8 @@ mod tests {
         i2c.pgood_requires_pullup = true;
         i2c.pgood_releases_in_sleep = true;
         let bus = bus_with_i2c(i2c).with_full_refresh();
+        #[cfg(feature = "inkplate-direct-full-refresh")]
+        assert!(bus.release_sph_on_eof);
         let mut current = std::vec![0; Ed052tc4::FB_BYTES];
         let mut previous = std::vec![0; Ed052tc4::FB_BYTES];
         let mut line = [0; INKPLATE5V2_ROW_BYTES];

@@ -235,6 +235,8 @@ fn main() -> ! {
             "ONE-ROW GPIO PULSE PROBE; LOGIC SUPPLY ONLY; OE OFF"
         } else if cfg!(feature = "comparison-refresh") {
             "FOUR-WAY IMAGE COMPARISON: DIRECT AND EPDPI"
+        } else if cfg!(feature = "direct-library-refresh") {
+            "EPDPI FRAMEBUFFER CHRISTMAS EXAMPLE / DIRECT I2S"
         } else if cfg!(feature = "library-refresh") {
             "EPDPI FRAMEBUFFER CHRISTMAS EXAMPLE"
         } else if cfg!(feature = "mono-first-refresh") {
@@ -561,7 +563,9 @@ fn main() -> ! {
             let timeout = Duration::from_secs(8);
             #[cfg(not(any(feature = "comparison-refresh", feature = "mono-first-refresh", feature = "clock-probe", feature = "direct-image-powered", all(feature = "direct-clear-dry", not(feature = "direct-clear-powered")))))]
             let timeout = {
-                let (command, timeout) = if cfg!(feature = "library-refresh") {
+                let (command, timeout) = if cfg!(feature = "direct-library-refresh") {
+                    ("ARM DIRECT LIBRARY CHRISTMAS", Duration::from_secs(10))
+                } else if cfg!(feature = "library-refresh") {
                     ("ARM LIBRARY CHRISTMAS", Duration::from_secs(10))
                 } else if cfg!(feature = "direct-clear-powered") {
                     ("ARM DIRECT CLEAR POWERED", Duration::from_secs(8))
@@ -819,7 +823,11 @@ fn main() -> ! {
                     if passed && !snapshot.pgood_pin_high() && !snapshot.clock_enabled()
                         && bus.power().pmic_fault_snapshot().awake_off_verified
                     {
-                        esp_println::println!("PASS: EpdDisplay Christmas refresh; shutdown verified.");
+                        if cfg!(feature = "direct-library-refresh") {
+                            esp_println::println!("PASS: direct I2S EpdDisplay Christmas refresh; shutdown verified.");
+                        } else {
+                            esp_println::println!("PASS: EpdDisplay Christmas refresh; shutdown verified.");
+                        }
                     } else {
                         esp_println::println!("FAIL: EpdDisplay refresh or shutdown verification.");
                     }

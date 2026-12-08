@@ -128,23 +128,10 @@ mod hardware;
 #[cfg(feature = "esp32")]
 pub use hardware::{Esp32I2sTx, I2sTxError};
 
-#[cfg(all(feature = "esp32", feature = "inkplate-clock-probe"))]
+#[cfg(all(feature = "esp32", feature = "inkplate-scan"))]
 pub(crate) mod reference_row;
 
-#[cfg(all(feature = "inkplate-direct-i2s", any(
-    all(feature = "inkplate-full-refresh", not(feature = "inkplate-direct-full-refresh")),
-    all(feature = "inkplate-bias-diagnostic", not(feature = "inkplate-direct-full-refresh")),
-)))]
-compile_error!("Direct Inkplate I2S requires an explicit compatible powered or logic-only feature");
-
-#[cfg(all(feature = "esp32", feature = "inkplate-prepared-start", not(feature = "inkplate-direct-i2s")))]
-compile_error!("Patched HAL modes retired; use inkplate-direct-full-refresh or a direct I2S diagnostic.");
-
-/// Logic-only PCNT snapshots for the completed direct row: before DMA,
-/// before TX, first observed EOF, after the SPH callback, after DMA stop.
-/// Each pair is cumulative (CL rising edges, CL rising edges with SPH low).
-/// Sampling uses consecutive register reads and adds some timing overhead.
-#[cfg(all(feature = "esp32", feature = "inkplate-direct-i2s", not(feature = "inkplate-direct-i2s-fast")))]
-pub fn direct_probe_counts() -> [(u16, u16); 5] {
-    reference_row::read_probe_counts()
-}
+// Bias-only and scanning diagnostics are separate modes. Full refresh
+// deliberately includes the shared bias preparation and shutdown code.
+#[cfg(all(feature = "inkplate-scan", feature = "inkplate-bias-diagnostic", not(feature = "inkplate-full-refresh")))]
+compile_error!("Select the logic-only scan or bias diagnostic, or inkplate-full-refresh.");

@@ -6,10 +6,9 @@
 //! Ordinary construction leaves panel power locked: `set_power(true)` returns
 //! `HardwareNotValidated` before any panel signals are clocked. The
 //! underlying PMIC controller's high-voltage `enable` remains crate-private.
-//! Use `esp32,inkplate-direct-full-refresh` and explicit `with_full_refresh()`
+//! Use `esp32,inkplate-full-refresh` and explicit `with_full_refresh()`
 //! for the hardware-tested blocking full-refresh path, with the stock pinned
-//! esp-hal. The legacy prepared-start feature gates remain for host regression
-//! tests only unless combined with direct I2S. The caller must provide boot preflight, exclusive
+//! esp-hal. The caller must provide boot preflight, exclusive
 //! peripherals, bounded I2C operations and a watchdog as in the board example.
 //!
 //! `prepare_low_voltage()` is a separate, explicit operation that sets
@@ -52,7 +51,7 @@ pub const INKPLATE5V2_ROW_BYTES: usize = 336;
 pub const INKPLATE5V2_ROWS: usize = 720;
 
 /// Failure while preparing a row or switching its control pins.
-#[cfg(feature = "inkplate-prepared-start")]
+#[cfg(feature = "inkplate-scan")]
 #[derive(Debug)]
 pub enum BoardRowStartError<Dma, Control> {
     /// DMA setup, startup or completion failed.
@@ -62,7 +61,7 @@ pub enum BoardRowStartError<Dma, Control> {
 }
 
 /// Control callbacks for an immutable repeated-row DMA frame.
-#[cfg(feature = "inkplate-direct-full-refresh")]
+#[cfg(feature = "inkplate-full-refresh")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RepeatedFrameEdge {
     /// DMA link started, assert SPH and CKV before TX.
@@ -97,7 +96,7 @@ pub trait Inkplate5v2Dma {
 
     /// Establish the row controls immediately before starting TX, then
     /// optionally notify at DMA EOF and again when TX becomes idle.
-    #[cfg(feature = "inkplate-prepared-start")]
+    #[cfg(feature = "inkplate-scan")]
     fn send_prepared_with_start<E>(
         &mut self,
         before_start: impl FnOnce() -> Result<(), E>,
@@ -110,7 +109,7 @@ pub trait Inkplate5v2Dma {
     /// callbacks. On success every row must have completed its three
     /// callbacks in order; DMA must be stopped before returning.
     /// The frame budget is a hard limit on the scanner, in microseconds.
-    #[cfg(feature = "inkplate-direct-full-refresh")]
+    #[cfg(feature = "inkplate-full-refresh")]
     fn try_send_repeated_frame<E>(
         &mut self,
         _row: &[u8],
@@ -156,11 +155,8 @@ pub struct Inkplate5v2Tx {
     // D0..D7, then CL. These handles are never passed into the HAL I2S
     // constructor. It receives NoPin placeholders instead.
     pins: [esp_hal::gpio::AnyPin<'static>; 9],
-    clock_signal: esp_hal::gpio::OutputSignal,
-    #[cfg(feature = "inkplate-clock-probe")]
+    #[cfg(feature = "inkplate-scan")]
     probe_inputs: bool,
-    #[cfg(feature = "inkplate-clock-probe")]
-    reference_row: bool,
     armed: bool,
 }
 
@@ -185,44 +181,19 @@ impl Inkplate5v2Tx {
         Self {
             tx: crate::i2s_parallel::Esp32I2sTx::new(parallel, buffer),
             pins,
-            clock_signal: if cfg!(feature = "inkplate-direct-full-refresh") {
-                esp_hal::gpio::OutputSignal::I2S1O_BCK
-            } else {
-                esp_hal::gpio::OutputSignal::I2S1O_WS
-            },
-            #[cfg(feature = "inkplate-clock-probe")]
+            #[cfg(feature = "inkplate-scan")]
             probe_inputs: false,
-            #[cfg(feature = "inkplate-clock-probe")]
-            reference_row: cfg!(feature = "inkplate-direct-full-refresh"),
             armed: false,
         }
     }
 
-    /// Select Soldered's I2S1 BCK route for a controlled clock comparison.
-    ///
-    /// Call before handing the transport to the board bus. This changes
-    /// which signal will be routed when the bus arms the pins. It keeps
-    /// the same I2S configuration and does not drive the pin immediately.
-    #[cfg(any(feature = "inkplate-full-refresh", feature = "inkplate-clock-probe"))]
-    pub fn with_vendor_bck(mut self) -> Self {
-        self.clock_signal = esp_hal::gpio::OutputSignal::I2S1O_BCK;
-        self
-    }
-
     /// Also route CL, D0 and D1 pad inputs to PCNT for the logic-only probe.
-    #[cfg(feature = "inkplate-clock-probe")]
+    #[cfg(feature = "inkplate-scan")]
     pub fn with_clock_probe_inputs(mut self) -> Self {
         self.probe_inputs = true;
         self
     }
 
-    /// Use the Soldered-style I2S FIFO and row sequence for the logic probe.
-    /// Requires the bus to release SPH at DMA EOF.
-    #[cfg(feature = "inkplate-clock-probe")]
-    pub fn with_reference_row(mut self) -> Self {
-        self.reference_row = true;
-        self.with_vendor_bck()
-    }
 }
 
 #[cfg(feature = "esp32")]
@@ -235,10 +206,8 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
 
     fn arm_pins(&mut self) -> Result<(), Self::Error> {
         use esp_hal::gpio::{Flex, OutputConfig, OutputSignal};
-        #[cfg(feature = "inkplate-clock-probe")]
-        if self.reference_row {
-            crate::i2s_parallel::reference_row::configure();
-        }
+        #[cfg(feature = "inkplate-scan")]
+        crate::i2s_parallel::reference_row::configure();
         // Match esp-hal I2S1's 8-bit data_out_signal() and keep all nine
         // routes under the board bus's arm and shutdown ownership.
         let signals = [
@@ -246,7 +215,7 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
             OutputSignal::I2S1O_DATA_2, OutputSignal::I2S1O_DATA_3,
             OutputSignal::I2S1O_DATA_4, OutputSignal::I2S1O_DATA_5,
             OutputSignal::I2S1O_DATA_6, OutputSignal::I2S1O_DATA_7,
-            self.clock_signal,
+            if cfg!(feature = "inkplate-scan") { OutputSignal::I2S1O_BCK } else { OutputSignal::I2S1O_WS },
         ];
         let output_config = OutputConfig::default();
         for (pin, signal) in self.pins.iter_mut().zip(signals) {
@@ -255,10 +224,10 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
             gpio.apply_output_config(&output_config);
             gpio.set_output_enable(true);
             signal.connect_to(&gpio);
-            #[cfg(feature = "inkplate-clock-probe")]
+            #[cfg(feature = "inkplate-scan")]
             if self.probe_inputs {
                 use esp_hal::gpio::InputSignal;
-                let routes: &[InputSignal] = if signal == self.clock_signal {
+                let routes: &[InputSignal] = if signal == OutputSignal::I2S1O_BCK {
                     &[
                         InputSignal::PCNT0_SIG_CH0,
                         InputSignal::PCNT1_SIG_CH0,
@@ -288,10 +257,8 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
         use esp_hal::gpio::{Flex, OutputConfig};
         self.armed = false;
         self.tx.discard_prepared();
-        #[cfg(feature = "inkplate-clock-probe")]
-        if self.reference_row {
-            crate::i2s_parallel::reference_row::stop();
-        }
+        #[cfg(feature = "inkplate-scan")]
+        crate::i2s_parallel::reference_row::stop();
         // Flex::new() disables output and resets GPIO matrix and IO MUX,
         // including the peripheral-controlled output selection. Merely
         // setting a GPIO latch or dropping I2sParallel is insufficient.
@@ -328,13 +295,13 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
         if !self.armed {
             return Err(Self::Error::Unprepared);
         }
-        #[cfg(not(feature = "inkplate-direct-i2s"))]
+        #[cfg(not(feature = "inkplate-scan"))]
         { self.tx.send_prepared_inkplate5v2_scanline().await }
-        #[cfg(feature = "inkplate-direct-i2s")]
+        #[cfg(feature = "inkplate-scan")]
         { Err(Self::Error::Unprepared) }
     }
 
-    #[cfg(feature = "inkplate-prepared-start")]
+    #[cfg(feature = "inkplate-scan")]
     fn send_prepared_with_start<E>(
         &mut self,
         before_start: impl FnOnce() -> Result<(), E>,
@@ -344,21 +311,12 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
         if !self.armed {
             return Err(BoardRowStartError::Dma(Self::Error::Unprepared));
         }
-        #[cfg(feature = "inkplate-clock-probe")]
-        if self.reference_row {
-            self.tx.send_reference_row(before_start, on_dma_eof)?;
-            // Only the automatic-stop sender guarantees TX idle here.
-            #[cfg(feature = "inkplate-direct-i2s-stop")]
-            on_idle();
-            return Ok(());
-        }
-        // No fallback to a HAL transaction: the direct transport must
-        // have been selected before the panel pads were armed.
-        let _ = (before_start, on_dma_eof, on_idle);
-        Err(BoardRowStartError::Dma(Self::Error::Unprepared))
+        self.tx.send_reference_row(before_start, on_dma_eof)?;
+        on_idle();
+        Ok(())
     }
 
-    #[cfg(feature = "inkplate-direct-full-refresh")]
+    #[cfg(feature = "inkplate-full-refresh")]
     fn try_send_repeated_frame<E>(
         &mut self,
         row: &[u8],
@@ -366,9 +324,6 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
         mut edge: impl FnMut(RepeatedFrameEdge) -> Result<(), E>,
     ) -> Result<bool, BoardRowStartError<Self::Error, E>> {
         use crate::i2s_parallel::reference_row::VendorEdge;
-        if !self.reference_row {
-            return Ok(false);
-        }
         self.prepare_vendor_row(row).map_err(BoardRowStartError::Dma)?;
         self.tx.send_vendor_uniform_frame(
             esp_hal::time::Duration::from_micros(budget_us),
@@ -468,8 +423,6 @@ pub struct Inkplate5v2Bus<TX, I2C, DELAY, P> {
     scan_deadline_us: Option<u64>,
     #[cfg(feature = "inkplate-full-refresh")]
     full_refresh_timing: FullRefreshTiming,
-    #[cfg(any(feature = "inkplate-full-refresh", feature = "inkplate-clock-probe"))]
-    release_sph_on_eof: bool,
 }
 
 impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
@@ -497,8 +450,6 @@ impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
             scan_deadline_us: None,
             #[cfg(feature = "inkplate-full-refresh")]
             full_refresh_timing: FullRefreshTiming::default(),
-            #[cfg(any(feature = "inkplate-full-refresh", feature = "inkplate-clock-probe"))]
-            release_sph_on_eof: false,
         }
     }
 
@@ -510,8 +461,6 @@ impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
     #[cfg(feature = "inkplate-full-refresh")]
     pub fn with_full_refresh(mut self) -> Self {
         self.full_refresh_enabled = true;
-        #[cfg(feature = "inkplate-direct-full-refresh")]
-        { self.release_sph_on_eof = true; }
         self
     }
 
@@ -519,14 +468,6 @@ impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
     #[cfg(feature = "inkplate-full-refresh")]
     pub fn full_refresh_timing(&self) -> FullRefreshTiming {
         self.full_refresh_timing
-    }
-
-    /// Opt in to releasing source start at DMA EOF, as the vendor does.
-    /// The latch still waits for TX idle before advancing the panel row.
-    #[cfg(any(feature = "inkplate-full-refresh", feature = "inkplate-clock-probe"))]
-    pub fn with_eof_source_start(mut self) -> Self {
-        self.release_sph_on_eof = true;
-        self
     }
 
     /// Access the PMIC / expander for read-only inspection.
@@ -558,17 +499,17 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin> Inkplate5v2Signals
 {
     type Error = Inkplate5v2BusError<I2C::Error, P::Error, ()>;
 
-    #[cfg_attr(feature = "inkplate-direct-i2s-fast", inline(always))]
+    #[cfg_attr(feature = "inkplate-scan", inline(always))]
     async fn set_le(&mut self, high: bool) -> Result<(), Self::Error> {
         let pin = &mut self.pins.le;
         if high { pin.set_high() } else { pin.set_low() }.map_err(Inkplate5v2BusError::Gpio)
     }
-    #[cfg_attr(feature = "inkplate-direct-i2s-fast", inline(always))]
+    #[cfg_attr(feature = "inkplate-scan", inline(always))]
     async fn set_ckv(&mut self, high: bool) -> Result<(), Self::Error> {
         let pin = &mut self.pins.ckv;
         if high { pin.set_high() } else { pin.set_low() }.map_err(Inkplate5v2BusError::Gpio)
     }
-    #[cfg_attr(feature = "inkplate-direct-i2s-fast", inline(always))]
+    #[cfg_attr(feature = "inkplate-scan", inline(always))]
     async fn set_sph(&mut self, high: bool) -> Result<(), Self::Error> {
         let pin = &mut self.pins.sph;
         if high { pin.set_high() } else { pin.set_low() }.map_err(Inkplate5v2BusError::Gpio)
@@ -702,7 +643,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     }
 
     /// Run the logic-only probe and call `after_latch` before shutdown.
-    #[cfg(feature = "inkplate-clock-probe")]
+    #[cfg(feature = "inkplate-scan")]
     pub fn check_board_row_captured(
         &mut self,
         data: &[u8; INKPLATE5V2_ROW_BYTES],
@@ -715,7 +656,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     /// No vertical frame start, OE or bias request is permitted. The callback
     /// runs after each completed latch, before the next row is prepared.
     /// The caller must provide a watchdog, as for the one-row diagnostic.
-    #[cfg(feature = "inkplate-direct-i2s-stop")]
+    #[cfg(feature = "inkplate-scan")]
     pub fn check_board_rows_captured(
         &mut self,
         data: &[[u8; INKPLATE5V2_ROW_BYTES]; 4],
@@ -744,7 +685,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     /// frame sequencer and returned low before verifying logic power.
     /// The caller must arm the diagnostic and supervise it with a watchdog.
     /// The returned time includes capture callback overhead and frame settle.
-    #[cfg(feature = "inkplate-direct-i2s-stop")]
+    #[cfg(feature = "inkplate-scan")]
     pub fn check_board_frame_captured(
         &mut self,
         data: &[[u8; INKPLATE5V2_ROW_BYTES]; 4],
@@ -1052,21 +993,14 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     ) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
         // Fill and size the DMA buffer while SPH is still high.
         stage(&mut self.tx).map_err(Inkplate5v2BusError::Dma)?;
-        #[cfg(any(feature = "inkplate-full-refresh", feature = "inkplate-clock-probe"))]
-        let release_on_eof = self.release_sph_on_eof;
-        #[cfg(all(
-            feature = "inkplate-prepared-start",
-            not(any(feature = "inkplate-full-refresh", feature = "inkplate-clock-probe")),
-        ))]
-        let release_on_eof = false;
-        #[cfg(not(feature = "inkplate-prepared-start"))]
+        #[cfg(not(feature = "inkplate-scan"))]
         let mut signals = Signals { power: &mut self.power, pins: &mut self.pins };
-        #[cfg(not(feature = "inkplate-prepared-start"))]
+        #[cfg(not(feature = "inkplate-scan"))]
         {
             timing::row_start(&mut signals).await.map_err(Self::signal_error)?;
             self.tx.send_prepared_row().await.map_err(Inkplate5v2BusError::Dma)
         }
-        #[cfg(feature = "inkplate-prepared-start")]
+        #[cfg(feature = "inkplate-scan")]
         {
             // These synchronous callbacks borrow the controls sequentially.
             let signals = core::cell::RefCell::new(Signals { power: &mut self.power, pins: &mut self.pins });
@@ -1074,7 +1008,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                 || {
                     timing::row_start(&mut *signals.borrow_mut())
                 },
-                release_on_eof.then_some(|| signals.borrow_mut().set_sph(true)),
+                Some(|| signals.borrow_mut().set_sph(true)),
                 || {},
             );
             match result {
@@ -1163,7 +1097,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         result
     }
 
-    #[cfg(feature = "inkplate-direct-full-refresh")]
+    #[cfg(feature = "inkplate-full-refresh")]
     async fn write_repeated_frame(&mut self, data: &[u8], rows: usize) -> Result<(), Self::Error> {
         self.require_ready().await?;
         // Never start an incomplete or oversized physical frame.

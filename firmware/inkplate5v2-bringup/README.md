@@ -33,7 +33,7 @@ espflash flash --monitor target/inkplate5v2-library-christmas.elf
 
 The previous `direct-library-refresh` build name is an alias with the
 historical output filename. The standard build selects
-`esp32,inkplate-direct-full-refresh` in epdpi-esp.
+`esp32,inkplate-full-refresh` in epdpi-esp.
 
 After the serial prompt, enter one of the following commands:
 
@@ -84,3 +84,12 @@ Tests now exercise the public clear and drawing error paths.
 See also the [board research](../../docs/inkplate5v2-research.md),
 [waveform research](../../docs/inkplate5v2-waveform-research.md) and
 [PMIC hardening notes](../../docs/inkplate5v2-pmic-hardening.md).
+
+The normal library feature is now `inkplate-full-refresh`; the previous
+`inkplate-direct-full-refresh` is a compatibility alias. The shared
+`inkplate-scan` feature selects the validated direct I2S register profile
+and automatic stop for the logic-only probe and full refresh. The
+logic-only firmware build `clock-probe` (alias `direct-stop-probe`) offers
+the existing ARM PROBE REFERENCE, ARM PROBE REPEAT and ARM PROBE FRAME
+commands with bias locked. Retired clock/FIFO comparison variants are
+in the Git history. Full refresh still requires explicit authorization.

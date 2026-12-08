@@ -10,13 +10,8 @@ use esp_println::println;
 #[cfg(feature = "clock-probe")]
 #[derive(Clone, Copy, Debug)]
 pub(super) enum ProbeMode {
-    Ws,
-    Bck,
-    BckEof,
     Reference,
-    #[cfg(feature = "direct-stop-probe")]
     Repeat,
-    #[cfg(feature = "direct-stop-probe")]
     Frame,
 }
 
@@ -55,8 +50,7 @@ impl Capture {
     }
 
     pub(super) fn stop(&self) {
-        // Freeze all five channels at once. In Reference the clock can
-        // continue after DMA EOF, so serial pauses skew the readings.
+        // Freeze all five channels at once before reading the counters.
         esp_hal::peripherals::PCNT::regs().ctrl().modify(|_, w| {
             for index in 0..5 {
                 w.cnt_pause_u(index).set_bit();
@@ -65,13 +59,11 @@ impl Capture {
         });
     }
 
-    #[cfg(feature = "direct-stop-probe")]
     pub(super) fn sample(&self) -> [i16; 5] {
         self.stop();
         self.0.each_ref().map(|unit| unit.counter.get())
     }
 
-    #[cfg(feature = "direct-stop-probe")]
     pub(super) fn restart(&self) {
         for unit in &self.0 {
             unit.clear();

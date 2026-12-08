@@ -173,7 +173,7 @@ impl Esp32I2sTx {
         )
     }
 
-    #[cfg(feature = "inkplate-clock-probe")]
+    #[cfg(feature = "inkplate-scan")]
     pub(crate) fn send_reference_row<E>(
         &mut self,
         before_start: impl FnOnce() -> Result<(), E>,
@@ -193,7 +193,7 @@ impl Esp32I2sTx {
     }
 
     /// One immutable uniform frame using the vendor EOF/latch path.
-    #[cfg(feature = "inkplate-direct-full-refresh")]
+    #[cfg(feature = "inkplate-full-refresh")]
     pub(crate) fn send_vendor_uniform_frame<E>(
         &mut self,
         frame_budget: Duration,

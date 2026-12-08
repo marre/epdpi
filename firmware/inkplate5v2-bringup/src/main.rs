@@ -43,9 +43,6 @@ use epdpi_esp::inkplate5v2_power::PmicSnapshot;
 ))]
 compile_error!("Select exactly one bring-up mode.");
 
-#[cfg(all(feature = "prepared-row-check", not(any(feature = "library-refresh", feature = "direct-clock-probe"))))]
-compile_error!("Use library-refresh or direct-stop-probe; experimental modes have been retired.");
-
 #[cfg(any(feature = "low-voltage-prep", feature = "pmic-bias-check", feature = "board-row-check"))]
 use esp_hal::{
     dma_tx_buffer,
@@ -207,12 +204,8 @@ fn main() -> ! {
         "CPU clock: {} MHz; requested I2S sample clock: 16 MHz.",
         esp_hal::clock::cpu_clock().as_mhz(),
     );
-    #[cfg(feature = "direct-clock-probe")]
-    esp_println::println!("Direct I2S: vendor configuration and DMA EOF, unpatched HAL; logic only.");
-    #[cfg(feature = "direct-fast-probe")]
-    esp_println::println!("Fast I2S probe: IRAM sender, no mid-row PCNT reads.");
-    #[cfg(feature = "direct-stop-probe")]
-    esp_println::println!("Stop comparison: TX_STOP_EN set; all other fast-probe settings retained.");
+    #[cfg(feature = "clock-probe")]
+    esp_println::println!("Direct I2S: BCK, EOF and automatic stop; logic only.");
     esp_println::println!("Before flashing, verify the original full-flash backup and ROM recovery.");
 
     let i2c = match I2c::new(peripherals.I2C0, I2cConfig::default()
@@ -346,20 +339,10 @@ fn main() -> ! {
         #[cfg(feature = "clock-probe")]
         let probe_mode = {
             use clock_probe::ProbeMode;
-            #[cfg(all(feature = "direct-clock-probe", not(feature = "direct-stop-probe")))]
-            let commands = [("ARM PROBE REFERENCE", ProbeMode::Reference)];
-            #[cfg(feature = "direct-stop-probe")]
             let commands = [
                 ("ARM PROBE REFERENCE", ProbeMode::Reference),
                 ("ARM PROBE REPEAT", ProbeMode::Repeat),
                 ("ARM PROBE FRAME", ProbeMode::Frame),
-            ];
-            #[cfg(not(feature = "direct-clock-probe"))]
-            let commands = [
-                ("ARM PROBE WS", ProbeMode::Ws),
-                ("ARM PROBE BCK", ProbeMode::Bck),
-                ("ARM PROBE EOF", ProbeMode::BckEof),
-                ("ARM PROBE REFERENCE", ProbeMode::Reference),
             ];
             let Some(mode) = wait_for_arm(&mut arming_uart, &commands) else {
                 esp_println::println!("Arming cancelled. Halted.");
@@ -466,25 +449,8 @@ fn main() -> ! {
         };
         let tx = Inkplate5v2Tx::new(peripherals.I2S1, peripherals.DMA_I2S1, tx_buffer, pixel_pins);
         #[cfg(feature = "clock-probe")]
-        let tx = match probe_mode {
-            clock_probe::ProbeMode::Ws => tx.with_clock_probe_inputs(),
-            clock_probe::ProbeMode::Reference => tx.with_clock_probe_inputs().with_reference_row(),
-            #[cfg(feature = "direct-stop-probe")]
-            clock_probe::ProbeMode::Repeat | clock_probe::ProbeMode::Frame =>
-                tx.with_clock_probe_inputs().with_reference_row(),
-            _ => tx.with_clock_probe_inputs().with_vendor_bck(),
-        };
+        let tx = tx.with_clock_probe_inputs();
         let bus = Inkplate5v2Bus::new(tx, power, pins);
-        #[cfg(feature = "clock-probe")]
-        let release_on_eof = matches!(probe_mode, clock_probe::ProbeMode::BckEof | clock_probe::ProbeMode::Reference);
-        #[cfg(feature = "direct-stop-probe")]
-        let release_on_eof = release_on_eof || matches!(probe_mode, clock_probe::ProbeMode::Repeat | clock_probe::ProbeMode::Frame);
-        #[cfg(feature = "clock-probe")]
-        let bus = if release_on_eof {
-            bus.with_eof_source_start()
-        } else {
-            bus
-        };
         #[cfg(not(feature = "library-refresh"))]
         let mut bus = bus;
 
@@ -576,7 +542,7 @@ fn main() -> ! {
         ))]
         {
             use epdpi_esp::inkplate5v2_bus::INKPLATE5V2_ROW_BYTES;
-            #[cfg(feature = "direct-stop-probe")]
+            #[cfg(feature = "clock-probe")]
             if matches!(probe_mode, clock_probe::ProbeMode::Repeat | clock_probe::ProbeMode::Frame) {
                 use epdpi_esp::inkplate5v2_bus::INKPLATE5V2_ROWS;
                 let full_frame = matches!(probe_mode, clock_probe::ProbeMode::Frame);
@@ -681,14 +647,6 @@ fn main() -> ! {
             #[cfg(feature = "clock-probe")]
             {
                 capture.report(probe_mode);
-                #[cfg(all(feature = "direct-clock-probe", not(feature = "direct-fast-probe")))]
-                if result.is_ok() {
-                    for (label, (cl, sph_low)) in [
-                        "before DMA", "before TX", "EOF observed", "after SPH high", "after DMA stop",
-                    ].into_iter().zip(epdpi_esp::i2s_parallel::direct_probe_counts()) {
-                        esp_println::println!("I2S stage {label}: CL={cl}; SPH-low={sph_low}");
-                    }
-                }
                 if let Some(registers) = register_snapshot {
                     for (name, value) in [
                         "CONF", "CONF2", "SAMPLE_RATE_CONF", "CLKM_CONF", "FIFO_CONF",

@@ -583,10 +583,7 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
         Ok(())
     }
 
-    #[cfg(any(
-        feature = "inkplate-full-refresh",
-        feature = "inkplate-direct-i2s-stop",
-    ))]
+    #[cfg(feature = "inkplate-scan")]
     pub(crate) fn now_us(&self) -> u64 {
         self.delay.now_us()
     }
@@ -596,7 +593,7 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
     /// digital logic power only.
     pub(crate) async fn set_spv(&mut self, high: bool) -> Result<(), PowerError<I2C::Error>> {
         let output_allowed = self.state == PowerState::On
-            || (cfg!(feature = "inkplate-direct-i2s-stop")
+            || (cfg!(feature = "inkplate-scan")
                 && self.state == PowerState::LogicReady);
         if !output_allowed {
             return Err(PowerError::InvalidState(self.state));

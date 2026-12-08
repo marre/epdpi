@@ -50,7 +50,7 @@ The `i2s_parallel` module documents the generic HAL pin setup and scanline byte 
 ## Inkplate 5 Gen 2
 
 For the ED052TC4 board use the development source of both crates and enable
-`esp32,inkplate-direct-full-refresh` on `epdpi-esp` (blocking). The board-specific
+`esp32,inkplate-full-refresh` on `epdpi-esp` (blocking). The board-specific
 `Inkplate5v2Tx`, `Inkplate5v2Power` and `Inkplate5v2Bus` own the panel signals,
 PCAL6416A, TPS65186 and I2S1. Construction alone cannot enable panel bias.
 The caller must explicitly call `with_full_refresh()`, provide exclusive board

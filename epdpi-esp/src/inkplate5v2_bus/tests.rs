@@ -227,18 +227,18 @@ impl Inkplate5v2ControlPin for FakePin {
 struct FakeTx {
     transmissions: usize,
     preparations: usize,
-    #[cfg(feature = "inkplate-direct-full-refresh")]
+    #[cfg(feature = "inkplate-full-refresh")]
     repeated_frames: usize,
-    #[cfg(feature = "inkplate-direct-full-refresh")]
+    #[cfg(feature = "inkplate-full-refresh")]
     disable_repeated: bool,
-    #[cfg(feature = "inkplate-direct-full-refresh")]
+    #[cfg(feature = "inkplate-full-refresh")]
     frame_samples: Vec<[u8; INKPLATE5V2_ROW_BYTES]>,
     prepared: bool,
     released: bool,
     fail_send: bool,
-    #[cfg(feature = "inkplate-direct-i2s-stop")]
+    #[cfg(feature = "inkplate-scan")]
     fail_after: Option<usize>,
-    #[cfg(feature = "inkplate-prepared-start")]
+    #[cfg(feature = "inkplate-scan")]
     fail_prime: bool,
     fail_quiesce: bool,
     trace: Option<Rc<RefCell<Vec<&'static str>>>>,
@@ -264,7 +264,7 @@ impl Inkplate5v2Dma for FakeTx {
         Ok(())
     }
     fn prepare_vendor_row(&mut self, _row: &[u8]) -> Result<(), Self::Error> {
-        #[cfg(feature = "inkplate-direct-full-refresh")]
+        #[cfg(feature = "inkplate-full-refresh")]
         if self.transmissions.is_multiple_of(INKPLATE5V2_ROWS) {
             self.frame_samples.push(_row.try_into().unwrap());
         }
@@ -277,7 +277,7 @@ impl Inkplate5v2Dma for FakeTx {
         assert!(self.prepared);
         self.prepared = false;
         if self.fail_send { return Err(BusFault); }
-        #[cfg(feature = "inkplate-direct-i2s-stop")]
+        #[cfg(feature = "inkplate-scan")]
         if self.fail_after == Some(self.transmissions) {
             return Err(BusFault);
         }
@@ -286,7 +286,7 @@ impl Inkplate5v2Dma for FakeTx {
         Ok(())
     }
 
-    #[cfg(feature = "inkplate-prepared-start")]
+    #[cfg(feature = "inkplate-scan")]
     fn send_prepared_with_start<E>(
         &mut self,
         before_start: impl FnOnce() -> Result<(), E>,
@@ -306,7 +306,7 @@ impl Inkplate5v2Dma for FakeTx {
         Ok(())
     }
 
-    #[cfg(feature = "inkplate-direct-full-refresh")]
+    #[cfg(feature = "inkplate-full-refresh")]
     fn try_send_repeated_frame<E>(
         &mut self,
         row: &[u8],
@@ -566,11 +566,11 @@ fn board_row_keeps_bias_off_and_cleans_up_after_success_or_dma_failure() {
     }
 }
 
-#[cfg(feature = "inkplate-direct-i2s-stop")]
+#[cfg(feature = "inkplate-scan")]
 #[test]
 fn repeated_logic_rows_reuse_dma_and_shutdown_on_mid_run_failure() {
     for fail_after in [None, Some(7)] {
-        let mut bus = bus().with_eof_source_start();
+        let mut bus = bus();
         bus.tx.fail_after = fail_after;
         let data = [[0; INKPLATE5V2_ROW_BYTES]; 4];
         let mut captured = 0;
@@ -599,11 +599,11 @@ fn repeated_logic_rows_reuse_dma_and_shutdown_on_mid_run_failure() {
     }
 }
 
-#[cfg(feature = "inkplate-direct-i2s-stop")]
+#[cfg(feature = "inkplate-scan")]
 #[test]
 fn direct_logic_frame_has_exact_row_count_and_never_requests_bias() {
     for fail_after in [None, Some(357)] {
-        let mut bus = bus().with_eof_source_start();
+        let mut bus = bus();
         bus.tx.fail_after = fail_after;
         let data = [[0; INKPLATE5V2_ROW_BYTES]; 4];
         let mut captured = 0;
@@ -639,7 +639,7 @@ fn direct_logic_frame_has_exact_row_count_and_never_requests_bias() {
     }
 }
 
-#[cfg(feature = "inkplate-prepared-start")]
+#[cfg(feature = "inkplate-scan")]
 #[test]
 fn failed_priming_never_clocks_the_row_and_releases_the_board() {
     let mut bus = bus();
@@ -658,7 +658,7 @@ fn failed_priming_never_clocks_the_row_and_releases_the_board() {
     assert_eq!(i2c.pmic_enable, 0);
 }
 
-#[cfg(feature = "inkplate-direct-full-refresh")]
+#[cfg(feature = "inkplate-full-refresh")]
 #[test]
 fn public_clear_matches_every_waveform_frame_and_contains_dma_failures() {
     use epdpi::{Ed052tc4, EpdDisplayBuilder, EpdPanel, RefreshError};
@@ -710,7 +710,7 @@ fn public_clear_matches_every_waveform_frame_and_contains_dma_failures() {
     }
 }
 
-#[cfg(feature = "inkplate-direct-full-refresh")]
+#[cfg(feature = "inkplate-full-refresh")]
 #[test]
 fn public_refresh_never_scans_or_asserts_oe_without_pgood() {
     let i2c = FakeI2c::fresh();
@@ -726,7 +726,7 @@ fn public_refresh_never_scans_or_asserts_oe_without_pgood() {
     assert_eq!(i2c.pmic_enable, 0);
 }
 
-#[cfg(feature = "inkplate-direct-full-refresh")]
+#[cfg(feature = "inkplate-full-refresh")]
 #[test]
 fn public_grayscale_drawing_failure_preserves_previous_record() {
     use epdpi::{Ed052tc4, EpdDisplayBuilder, EpdFrameBuffer, EpdPanel, RefreshError, RefreshMode};
@@ -758,8 +758,6 @@ fn epdpi_quality_refresh_runs_complete_frames_twice_and_releases_the_panel() {
     i2c.pgood_requires_pullup = true;
     i2c.pgood_releases_in_sleep = true;
     let bus = bus_with_i2c(i2c).with_full_refresh();
-    #[cfg(feature = "inkplate-direct-full-refresh")]
-    assert!(bus.release_sph_on_eof);
     let mut current = std::vec![0; Ed052tc4::FB_BYTES];
     let mut previous = std::vec![0; Ed052tc4::FB_BYTES];
     let mut line = [0; INKPLATE5V2_ROW_BYTES];
@@ -773,7 +771,7 @@ fn epdpi_quality_refresh_runs_complete_frames_twice_and_releases_the_panel() {
     let mut bus = display.release();
     assert_eq!(previous, fb.as_bytes());
     assert_eq!(bus.tx.transmissions, 2 * 58 * INKPLATE5V2_ROWS);
-    #[cfg(feature = "inkplate-direct-full-refresh")]
+    #[cfg(feature = "inkplate-full-refresh")]
     {
         assert_eq!(bus.tx.repeated_frames, 2 * 49);
         assert_eq!(bus.tx.preparations, 2 * (49 + 9 * INKPLATE5V2_ROWS));
@@ -793,7 +791,7 @@ fn epdpi_quality_refresh_runs_complete_frames_twice_and_releases_the_panel() {
     assert_eq!(i2c.regs0[0x46] & 0x80, 0);
 }
 
-#[cfg(feature = "inkplate-direct-full-refresh")]
+#[cfg(feature = "inkplate-full-refresh")]
 #[test]
 fn repeated_frame_fallback_and_mid_frame_failure() {
     let mut bus = bus().with_full_refresh();
@@ -817,7 +815,7 @@ fn repeated_frame_fallback_and_mid_frame_failure() {
     assert!(matches!(bus.set_power(true), Err(Inkplate5v2BusError::Faulted)));
 }
 
-#[cfg(feature = "inkplate-direct-full-refresh")]
+#[cfg(feature = "inkplate-full-refresh")]
 #[test]
 fn repeated_frame_rejects_bad_geometry_before_transmitting() {
     for (len, rows) in [(335, INKPLATE5V2_ROWS), (336, INKPLATE5V2_ROWS - 1)] {
@@ -871,25 +869,20 @@ async fn packs_before_sph_then_waits_for_dma_before_latch_body() {
     b.frame_open = true;
     b.write_row_inner(&[0u8; INKPLATE5V2_ROW_BYTES]).await.unwrap();
     b.next_row_inner().await.unwrap();
+    #[cfg(not(feature = "inkplate-scan"))]
     assert_eq!(*trace.borrow(), [
         "dma-prepared", "sph-low", "ckv-high", "dma-sent",
         "sph-high", "ckv-low", "le-high", "le-low",
+    ]);
+    #[cfg(feature = "inkplate-scan")]
+    assert_eq!(*trace.borrow(), [
+        "dma-prepared", "sph-low", "ckv-high", "dma-sent", "sph-high",
+        "tx-idle", "sph-high", "ckv-low", "le-high", "le-low",
     ]);
     assert_eq!(b.tx.preparations, 1);
     assert_eq!(b.tx.transmissions, 1);
     assert_eq!(b.power.state(), PowerState::Uninitialized);
 
-    #[cfg(feature = "inkplate-full-refresh")]
-    {
-        let mut b = b.with_eof_source_start();
-        trace.borrow_mut().clear();
-        b.write_row_inner(&[0u8; INKPLATE5V2_ROW_BYTES]).await.unwrap();
-        b.next_row_inner().await.unwrap();
-        assert_eq!(*trace.borrow(), [
-            "dma-prepared", "sph-low", "ckv-high", "dma-sent", "sph-high",
-            "tx-idle", "sph-high", "ckv-low", "le-high", "le-low",
-        ]);
-    }
 }
 run_both!(packs_before_sph_then_waits_for_dma_before_latch, packs_before_sph_then_waits_for_dma_before_latch_body);
 

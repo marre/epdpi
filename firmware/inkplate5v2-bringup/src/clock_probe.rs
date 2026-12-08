@@ -4,8 +4,10 @@ use esp_hal::{
     gpio::{Flex, InputSignal},
     pcnt::{Unit, channel::{CtrlMode, EdgeMode}},
 };
+#[cfg(feature = "clock-probe")]
 use esp_println::println;
 
+#[cfg(feature = "clock-probe")]
 #[derive(Clone, Copy, Debug)]
 pub(super) enum ProbeMode {
     Ws,
@@ -63,13 +65,13 @@ impl Capture {
         });
     }
 
-    #[cfg(feature = "direct-stop-probe")]
+    #[cfg(any(feature = "direct-stop-probe", all(feature = "direct-clear-dry", not(feature = "direct-clear-powered"))))]
     pub(super) fn sample(&self) -> [i16; 5] {
         self.stop();
         self.0.each_ref().map(|unit| unit.counter.get())
     }
 
-    #[cfg(feature = "direct-stop-probe")]
+    #[cfg(any(feature = "direct-stop-probe", all(feature = "direct-clear-dry", not(feature = "direct-clear-powered"))))]
     pub(super) fn restart(&self) {
         for unit in &self.0 {
             unit.clear();
@@ -77,6 +79,7 @@ impl Capture {
         self.start();
     }
 
+    #[cfg(feature = "clock-probe")]
     pub(super) fn report(&self, mode: ProbeMode) {
         self.stop();
         let [cl, sph_low, d0_high, d1_high, le] = self.0.each_ref().map(|unit| unit.counter.get());

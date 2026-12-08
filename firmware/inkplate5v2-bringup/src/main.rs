@@ -9,7 +9,7 @@
 #![no_std]
 #![no_main]
 
-#[cfg(feature = "clock-probe")]
+#[cfg(any(feature = "clock-probe", all(feature = "direct-clear-dry", not(feature = "direct-clear-powered"))))]
 mod clock_probe;
 #[cfg(any(feature = "library-refresh", feature = "comparison-refresh"))]
 mod epdpi_example;
@@ -464,12 +464,13 @@ fn main() -> ! {
                 ("ARM DIRECT CLEAR DRY", 0u8),
                 ("ARM DIRECT PROFILE DRY", 1u8),
                 ("ARM VENDOR CLEAR DRY", 2u8),
+                ("ARM VENDOR GUARDED DRY", 3u8),
             ];
             let Some(profile) = wait_for_arm(&mut arming_uart, &commands) else {
                 esp_println::println!("Arming cancelled. No bias request. Halted.");
                 halt();
             };
-            esp_println::println!("Starting logic-only direct clear; mode={profile} (0=baseline, 1=profile, 2=vendor scanner).");
+            esp_println::println!("Starting logic-only direct clear; mode={profile} (0=baseline, 1=profile, 2=vendor scanner, 3=guarded vendor scanner).");
             profile
         };
 
@@ -591,8 +592,25 @@ fn main() -> ! {
             ckv: Flex::new(peripherals.GPIO32),
             sph: Flex::new(peripherals.GPIO33),
         };
-        #[cfg(feature = "clock-probe")]
+        #[cfg(any(feature = "clock-probe", all(feature = "direct-clear-dry", not(feature = "direct-clear-powered"))))]
         let mut pins = pins;
+        #[cfg(all(feature = "direct-clear-dry", not(feature = "direct-clear-powered")))]
+        let vendor_capture = if profile_direct == 3 {
+            use esp_hal::pcnt::Unit;
+            Some(clock_probe::Capture::new(
+                [
+                    Unit::new(peripherals.PCNT0_UNIT0),
+                    Unit::new(peripherals.PCNT0_UNIT1),
+                    Unit::new(peripherals.PCNT0_UNIT2),
+                    Unit::new(peripherals.PCNT0_UNIT3),
+                    Unit::new(peripherals.PCNT0_UNIT4),
+                ],
+                &mut pins.sph,
+                &mut pins.le,
+            ))
+        } else {
+            None
+        };
         #[cfg(feature = "clock-probe")]
         let capture = {
             use esp_hal::pcnt::Unit;
@@ -628,6 +646,8 @@ fn main() -> ! {
         let tx = Inkplate5v2Tx::new(peripherals.I2S1, peripherals.DMA_I2S1, tx_buffer, pixel_pins);
         #[cfg(feature = "direct-clear-dry")]
         let tx = tx.with_reference_row();
+        #[cfg(all(feature = "direct-clear-dry", not(feature = "direct-clear-powered")))]
+        let tx = if profile_direct == 3 { tx.with_clock_probe_inputs() } else { tx };
         #[cfg(feature = "direct-image-powered")]
         let tx = if matches!(direct_image, DirectImage::MonoDrive) {
             esp_println::println!("I2S pad drive: vendor FUN_DRV=3 (CL and D0..D7).");
@@ -837,6 +857,30 @@ fn main() -> ! {
             let result = match profile_direct {
                 1 => bus.check_direct_clear_profile(),
                 2 => bus.check_vendor_clear_dry(),
+                3 => {
+                    let Some(capture) = vendor_capture.as_ref() else {
+                        esp_println::println!("FAIL: missing pad capture.");
+                        halt();
+                    };
+                    let mut samples = [[0i16; 5]; 4];
+                    let mut sampled = 0;
+                    let result = bus.check_vendor_clear_guarded_dry(
+                        || capture.restart(),
+                        || {
+                            if let Some(slot) = samples.get_mut(sampled) {
+                                *slot = capture.sample();
+                                sampled += 1;
+                                if sampled < samples.len() { capture.restart(); }
+                            }
+                        },
+                    );
+                    capture.stop();
+                    for (row, &[cl, sph, d0, d1, le]) in samples[..sampled].iter().enumerate() {
+                        esp_println::println!("Guarded row {row}, first lightening frame (AA): CL={cl}; SPH-low={sph}; D0={d0}; D1={d1}; LE={le}");
+                    }
+                    esp_println::println!("Guarded pad samples: {sampled}/4; counts at MCU pads, not pulse width or panel-side measurements.");
+                    result
+                }
                 _ => bus.check_direct_clear_dry(),
             };
             #[cfg(not(any(feature = "mono-first-refresh", feature = "direct-clear-dry")))]

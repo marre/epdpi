@@ -518,6 +518,35 @@ this scanner for powered refresh until its timing and safety
 have been evaluated. In particular, the vendor LE pulse duration
 is not verified against the panel minimum by this test.
 
+Hardware 033be3e: unguarded vendor dry scanner completed 49
+frames at 18,742–18,860 us/frame, total scan 1,221,534 us, no
+bias and verified shutdown. General, board and vendor CI passed;
+Codex reported no major issues on that commit. Frame duration is
+within about 8% of the vendor's 17.45 ms. There is no need to
+optimize SPV/I2C or replace owned GPIO handles yet.
+
+### Guarded vendor pad check (still bias off)
+
+`ARM VENDOR GUARDED DRY` is the same scanner with the existing
+conservative 1 us waits before LE rise, before LE fall and after
+LE fall restored. Automatic stop remains disabled, the descriptor
+is reused throughout a frame, and the per-row and frame-boundary
+stops/checks remain as before. The first four rows of the first
+lightening frame (0xAA) sample CL, SPH-low CL, D0/D1-high CL
+and LE counts at the MCU pads using PCNT. Capture stops after
+four rows. The timing range includes this small instrumentation
+overhead; the remaining frames are not sampled. Free-running CL
+outside SPH can affect total counts; compare SPH-low and LE
+counts especially. These are digital counts, not measured
+pulse widths, panel-side waveforms, or optical validation.
+
+Run the same direct-clear-dry firmware, once, with
+`ARM VENDOR GUARDED DRY` after CI/review. Report the four rows,
+frame timing and shutdown. Expected 49 bias-off frames and
+one LE rise per sampled row. Do not treat a scan PASS alone as
+electrical equivalence. The new scanner remains compiled out of
+powered builds. The existing bitmap-clean powered path is intact.
+
 ### One-row GPIO pulse probe
 
 Build with `bash build-prepared-row-check.sh clock-probe` and flash

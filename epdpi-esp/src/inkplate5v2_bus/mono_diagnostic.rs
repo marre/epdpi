@@ -611,17 +611,42 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     /// Bias-off vendor-equivalent uniform scan experiment. No powered
     /// entry point. Caller must arm the existing watchdog.
     pub fn check_vendor_clear_dry(&mut self) -> ScanResult<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
+        self.run_vendor_clear_dry(false, || {}, || {})
+    }
+
+    /// The same scanner with conservative latch delays restored and four
+    /// sampled rows at the beginning of the first frame. The callbacks
+    /// are for bias-off pad counters only; no serial logging in the scan.
+    pub fn check_vendor_clear_guarded_dry(
+        &mut self,
+        begin_capture: impl FnMut(),
+        sample_row: impl FnMut(),
+    ) -> ScanResult<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
+        self.run_vendor_clear_dry(true, begin_capture, sample_row)
+    }
+
+    fn run_vendor_clear_dry(
+        &mut self,
+        guarded: bool,
+        begin_capture: impl FnMut(),
+        sample_row: impl FnMut(),
+    ) -> ScanResult<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
         if self.faulted {
             return Err(Inkplate5v2BusError::Faulted);
         }
         self.diagnostic_uninstrumented = true;
-        let result = self.prepare_logic_row_diagnostic().and_then(|()| self.scan_vendor_clear_dry());
+        let result = self.prepare_logic_row_diagnostic().and_then(|()| self.scan_vendor_clear_dry(guarded, begin_capture, sample_row));
         let shutdown = self.shutdown_panel();
         self.faulted = true;
         shutdown.and(result)
     }
 
-    fn scan_vendor_clear_dry(&mut self) -> ScanResult<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
+    fn scan_vendor_clear_dry(
+        &mut self,
+        guarded: bool,
+        mut begin_capture: impl FnMut(),
+        mut sample_row: impl FnMut(),
+    ) -> ScanResult<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
         use crate::i2s_parallel::reference_row::VendorEdge;
         use super::BoardRowStartError;
         let started = self.power.now_us();
@@ -645,7 +670,12 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                 // One copy/descriptor per frame, not per physical row.
                 self.tx.stage_packed_row(&row).map_err(Inkplate5v2BusError::Dma)?;
                 self.start_frame_inner()?;
+                let mut samples_left = if guarded && timing.passes == 0 { 4 } else { 0 };
+                if samples_left != 0 {
+                    begin_capture();
+                }
                 let pins = &mut self.pins;
+                let delay = esp_hal::delay::Delay::new();
                 self.tx.tx.send_vendor_uniform_frame(|edge| {
                     match edge {
                         VendorEdge::Start => {
@@ -655,8 +685,16 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                         VendorEdge::Eof => pins.sph.set_high(),
                         VendorEdge::Latch => {
                             pins.ckv.set_low()?;
+                            if guarded { delay.delay_micros(1); }
                             pins.le.set_high()?;
-                            pins.le.set_low()
+                            if guarded { delay.delay_micros(1); }
+                            pins.le.set_low()?;
+                            if guarded { delay.delay_micros(1); }
+                            if samples_left != 0 {
+                                sample_row();
+                                samples_left -= 1;
+                            }
+                            Ok(())
                         }
                     }
                 }).map_err(|error| match error {

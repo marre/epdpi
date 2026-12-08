@@ -999,3 +999,35 @@ result; report only the register lines and final status if all 49
 frames complete normally. Rust is unchanged. Do not copy random
 padding or alter the clock enable on the basis of register matching
 alone. The observed register values are not physical waveform proof.
+
+### Vendor zero-pad and SOSF controls passed; explicit gate low guard
+
+Hardware 3ce8426: vendor ZERO PAD (descriptor E0150150, trailing
+word 00000000) and NO SOSF (descriptor C0150150, trailing word
+C961BADE) both cleared successfully, about 17,580 us/frame. The
+individual DMA differences are not necessary for vendor cleaning.
+No change to the Rust descriptor, padding or CLK_EN bit is justified
+by these results. Interactions between differences remain possible.
+
+ED052TC4 v2.0 section 6-5 (p.10) specifies CKV minimum low and high
+pulse width 0.5 us. Page 11 shows the first gate output on the fifth
+CKV cycle. The Rust frame start has four back-to-back low/high
+transitions with no requested delay; the vendor calls
+delayMicroseconds(0) between these transitions. In upstream Arduino
+ESP32 3.0.0 esp32-hal-misc.c this call still reads esp_timer_get_time.
+Actual pulse widths on the board remain unmeasured. See
+https://www.laskakit.cz/user/related_files/ed052tc4_final_ver_2.pdf
+and https://github.com/espressif/arduino-esp32/blob/3.0.0/cores/esp32/esp32-hal-misc.c.
+
+ARM VENDOR GATE GUARD is the prior cached-SPV powered trace with
+one nominal 1 us low delay added at each of those four gate-start
+transitions. No changes to row latch guards, row data, I2S, PMIC,
+inter-frame checks, timeout, watchdog or shutdown. The normal
+frame-start path and successful bitmap fallback remain unchanged.
+Blocking and async host tests check the exact guarded edge sequence
+and abort on an SPV error. This is a fixed one-shot experiment,
+not physical verification of timing. After green CI and review,
+use the direct-image-powered build, starting from a visible ramp.
+Report optical appearance and final status; stop on a fault.
+If this is not sufficient, compare inter-frame TX stop/reset and
+actual digital pulse widths rather than add more guessed waveforms.

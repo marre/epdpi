@@ -665,7 +665,7 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             return Err(Inkplate5v2BusError::Faulted);
         }
         self.diagnostic_uninstrumented = true;
-        let result = self.prepare_logic_row_diagnostic().and_then(|()| self.scan_vendor_clear(false, guarded, false, register_trace, None, begin_capture, sample_row));
+        let result = self.prepare_logic_row_diagnostic().and_then(|()| self.scan_vendor_clear(false, guarded, false, false, register_trace, None, begin_capture, sample_row));
         let shutdown = self.shutdown_panel();
         self.faulted = true;
         shutdown.and(result)
@@ -676,24 +676,31 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     /// waveforms or unguarded powered row timing.
     #[cfg(feature = "inkplate-direct-image-powered")]
     pub fn check_vendor_clear_powered(&mut self) -> MonoRefreshCheck<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
-        self.run_vendor_clear_powered(false, false)
+        self.run_vendor_clear_powered(false, false, false)
     }
 
     /// Same guarded clear, with explicit CPU timing and live PMIC readbacks.
     #[cfg(feature = "inkplate-direct-image-powered")]
     pub fn check_vendor_clear_trace(&mut self) -> MonoRefreshCheck<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
-        self.run_vendor_clear_powered(true, false)
+        self.run_vendor_clear_powered(true, false, false)
     }
 
     /// Same guarded trace; use the full between-frame verification's
     /// fresh output latch for the two SPV writes, without extra reads.
     #[cfg(feature = "inkplate-direct-image-powered")]
     pub fn check_vendor_clear_cached_spv(&mut self) -> MonoRefreshCheck<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
-        self.run_vendor_clear_powered(true, true)
+        self.run_vendor_clear_powered(true, true, false)
+    }
+
+    /// Same cached-SPV clear, with a nominal 1 us low guard on each
+    /// of the four vertical initialization CKV pulses.
+    #[cfg(feature = "inkplate-direct-image-powered")]
+    pub fn check_vendor_clear_gate_guard(&mut self) -> MonoRefreshCheck<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
+        self.run_vendor_clear_powered(true, true, true)
     }
 
     #[cfg(feature = "inkplate-direct-image-powered")]
-    fn run_vendor_clear_powered(&mut self, trace: bool, cached_spv: bool) -> MonoRefreshCheck<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
+    fn run_vendor_clear_powered(&mut self, trace: bool, cached_spv: bool, guard_gate: bool) -> MonoRefreshCheck<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
         if self.faulted {
             return MonoRefreshCheck {
                 scan: Err(Inkplate5v2BusError::Faulted),
@@ -711,7 +718,7 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             } else {
                 None
             };
-            self.scan_vendor_clear(true, true, cached_spv, trace, evidence, || {}, || {})
+            self.scan_vendor_clear(true, true, cached_spv, guard_gate, trace, evidence, || {}, || {})
         });
         let shutdown = if self.power.state() == super::PowerState::Uninitialized {
             Ok(())
@@ -727,6 +734,7 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         powered: bool,
         guarded: bool,
         cached_spv: bool,
+        guard_gate: bool,
         register_trace: bool,
         trace: Option<VendorClearTrace>,
         mut begin_capture: impl FnMut(),
@@ -771,7 +779,7 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                 // One copy/descriptor per frame, not per physical row.
                 self.tx.stage_packed_row(&row).map_err(Inkplate5v2BusError::Dma)?;
                 let gate_start = self.power.now_us();
-                self.start_frame_with_latch(frame_latch)?;
+                self.start_frame_with_latch(frame_latch, guard_gate)?;
                 let gate_end = self.power.now_us();
                 let mut trace_row = 0usize;
                 let frame = timing.passes;

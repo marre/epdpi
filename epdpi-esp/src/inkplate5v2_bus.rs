@@ -1020,17 +1020,17 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     async fn start_frame_inner(&mut self)
         -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error>
     {
-        self.start_frame_with_latch(None).await
+        self.start_frame_with_latch(None, false).await
     }
 
-    async fn start_frame_with_latch(&mut self, frame_latch: Option<u8>)
+    async fn start_frame_with_latch(&mut self, frame_latch: Option<u8>, guard_gate: bool)
         -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error>
     {
         if self.frame_open || self.row_pending {
             return Err(Inkplate5v2BusError::Faulted);
         }
         let mut s = Signals { power: &mut self.power, pins: &mut self.pins, frame_latch };
-        timing::frame_start(&mut s).await.map_err(Self::signal_error)?;
+        timing::frame_start_with_guard(&mut s, guard_gate).await.map_err(Self::signal_error)?;
         self.frame_open = true;
         self.completed_rows = 0;
         Ok(())

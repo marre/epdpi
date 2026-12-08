@@ -62,22 +62,42 @@ pub async fn idle_before_power<S: Inkplate5v2Signals>(
 pub async fn frame_start<S: Inkplate5v2Signals>(
     pins: &mut S,
 ) -> Result<(), S::Error> {
+    frame_start_with_guard(pins, false).await
+}
+
+/// Diagnostic variant of the vertical start. Guard all four otherwise
+/// back-to-back CKV low/high edges: ED052TC4 v2.0 section 6-5 specifies
+/// a minimum low clock pulse of 0.5 us. One nominal microsecond gives
+/// margin without changing the existing high dwells or SPV sequence.
+/// This does not constitute a measurement of the actual panel pulse.
+#[maybe_async_cfg::maybe(
+    sync(feature = "blocking", keep_self),
+    async(not(feature = "blocking"), keep_self)
+)]
+pub(crate) async fn frame_start_with_guard<S: Inkplate5v2Signals>(
+    pins: &mut S,
+    guard: bool,
+) -> Result<(), S::Error> {
     pins.set_ckv(true).await?;
     pins.busy_wait_us(7);
     pins.set_spv(false).await?;
     pins.busy_wait_us(10);
     pins.set_ckv(false).await?;
+    if guard { pins.busy_wait_us(1); }
     pins.set_ckv(true).await?;
     pins.busy_wait_us(8);
     pins.set_spv(true).await?;
     pins.busy_wait_us(10);
     pins.set_ckv(false).await?;
+    if guard { pins.busy_wait_us(1); }
     pins.set_ckv(true).await?;
     pins.busy_wait_us(18);
     pins.set_ckv(false).await?;
+    if guard { pins.busy_wait_us(1); }
     pins.set_ckv(true).await?;
     pins.busy_wait_us(18);
     pins.set_ckv(false).await?;
+    if guard { pins.busy_wait_us(1); }
     pins.set_ckv(true).await
 }
 
@@ -218,6 +238,28 @@ mod tests {
         ]);
     }
     both_modes!(vendor_frame_and_row_edges, vendor_frame_and_row_edges_body);
+
+    #[maybe_async_cfg::maybe(
+        sync(feature = "blocking", keep_self),
+        async(not(feature = "blocking"), keep_self)
+    )]
+    async fn guarded_frame_start_preserves_edges_and_guards_all_four_low_pulses_body() {
+        let mut fake = Fake::default();
+        frame_start_with_guard(&mut fake, true).await.unwrap();
+        assert_eq!(fake.events, vec![
+            Event::Ckv(true), Event::Wait(7), Event::Spv(false),
+            Event::Wait(10), Event::Ckv(false), Event::Wait(1), Event::Ckv(true),
+            Event::Wait(8), Event::Spv(true), Event::Wait(10),
+            Event::Ckv(false), Event::Wait(1), Event::Ckv(true), Event::Wait(18),
+            Event::Ckv(false), Event::Wait(1), Event::Ckv(true), Event::Wait(18),
+            Event::Ckv(false), Event::Wait(1), Event::Ckv(true),
+        ]);
+        let mut failed = Fake { fail_on_spv_low: true, ..Fake::default() };
+        assert_eq!(frame_start_with_guard(&mut failed, true).await, Err(Fault));
+        assert_eq!(failed.events, vec![Event::Ckv(true), Event::Wait(7), Event::Spv(false)]);
+    }
+    both_modes!(guarded_frame_start_preserves_edges_and_guards_all_four_low_pulses,
+        guarded_frame_start_preserves_edges_and_guards_all_four_low_pulses_body);
 
     #[maybe_async_cfg::maybe(
         sync(feature = "blocking", keep_self),

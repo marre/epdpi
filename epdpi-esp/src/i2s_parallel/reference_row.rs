@@ -237,7 +237,7 @@ pub(crate) fn send<E>(
 
 /// The three control edges in Soldered's row sender. The callback owns the
 /// actual pins; this module owns only I2S and its DMA buffer.
-#[cfg(any(feature = "inkplate-direct-clear-dry", feature = "inkplate-direct-full-refresh"))]
+#[cfg(feature = "inkplate-direct-full-refresh")]
 #[derive(Clone, Copy)]
 pub(crate) enum VendorEdge {
     Start,
@@ -250,12 +250,11 @@ pub(crate) enum VendorEdge {
 /// EOF, SPH release, link stop, CKV fall, LE pulse ordering. A bounded
 /// poll and explicit stop on return remain mandatory. Never read or
 /// rewrite the buffer until TX and DMA have been stopped.
-#[cfg(any(feature = "inkplate-direct-clear-dry", feature = "inkplate-direct-full-refresh"))]
+#[cfg(feature = "inkplate-direct-full-refresh")]
 #[esp_hal::ram]
 pub(crate) fn vendor_uniform_frame<E>(
     buffer: &mut DmaTxBuf,
     frame_budget: Duration,
-    snapshot: Option<&mut [u32; 24]>,
     mut edge: impl FnMut(VendorEdge) -> Result<(), E>,
 ) -> Result<(), BoardRowStartError<I2sTxError, E>> {
     stop();
@@ -263,32 +262,6 @@ pub(crate) fn vendor_uniform_frame<E>(
     regs.conf1().modify(|_, w| w.tx_stop_en().clear_bit());
     let prepared = buffer.prepare();
     let descriptor = prepared.start as u32 & 0x000f_ffff;
-    // Only the explicit trace asks for this snapshot. DMA is stopped,
-    // the prepared descriptor is owned by this buffer, and no link has
-    // been started. Read the actual classic ESP32 control word.
-    if let Some(words) = snapshot {
-        let gpio = esp_hal::peripherals::GPIO::regs();
-        words[..8].copy_from_slice(&[
-            regs.conf().read().bits(), regs.conf2().read().bits(),
-            regs.sample_rate_conf().read().bits(), regs.clkm_conf().read().bits(),
-            regs.fifo_conf().read().bits(), regs.conf1().read().bits(),
-            regs.conf_chan().read().bits(), regs.timing().read().bits(),
-        ]);
-        for (index, pin) in [0, 4, 5, 18, 19, 23, 25, 26, 27, 2, 32, 33].into_iter().enumerate() {
-            words[8 + index] = gpio.func_out_sel_cfg(pin).read().bits();
-        }
-        // SAFETY: prepare() returned a valid aligned DMA descriptor
-        // in this live buffer. DMA was stopped above and is not started
-        // until after this snapshot; we read only its first u32.
-        words[20] = unsafe { core::ptr::read_volatile(prepared.start.cast::<u32>()) };
-        let bytes = buffer.as_mut_slice();
-        for (slot, offset) in words[21..].iter_mut().zip([0, 316, 332]) {
-            if let Some(chunk) = bytes.get(offset..offset + 4)
-                && let Ok(raw) = <[u8; 4]>::try_from(chunk) {
-                *slot = u32::from_le_bytes(raw);
-            }
-        }
-    }
     // The descriptor is immutable during the frame; LC_CONF below
     // disables automatic descriptor writeback, as in the vendor driver.
     fence(Ordering::SeqCst);

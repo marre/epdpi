@@ -99,28 +99,6 @@ jobs:
       - name: Build unpatched automatic-stop I2S probe
         working-directory: firmware/inkplate5v2-bringup
         run: bash build-prepared-row-check.sh direct-stop-probe
-      - name: Test direct logic-only clear waveform and failure cleanup
-        run: cargo +stable test -p epdpi-esp --features inkplate-direct-clear-dry
-      - name: Build unpatched direct clear dry diagnostic
-        working-directory: firmware/inkplate5v2-bringup
-        run: bash build-prepared-row-check.sh direct-clear-dry
-      - name: Test explicit one-shot powered direct clear with simulated hardware
-        run: cargo +stable test -p epdpi-esp --features inkplate-direct-clear-powered
-      - name: Build unpatched one-shot powered direct clear
-        working-directory: firmware/inkplate5v2-bringup
-        run: bash build-prepared-row-check.sh direct-clear-powered
-      - name: Test fixed direct eight-shade images and failure cleanup
-        run: cargo +stable test -p epdpi-esp --features inkplate-direct-image-powered
-      - name: Build unpatched one-shot direct image diagnostic
-        working-directory: firmware/inkplate5v2-bringup
-        run: bash build-prepared-row-check.sh direct-image-powered
-      - name: Build unpatched speed-optimized direct image comparison
-        working-directory: firmware/inkplate5v2-bringup
-        run: bash build-prepared-row-check.sh direct-image-speed
-      - name: Test full monochrome dry waveform and shutdown
-        run: cargo +stable test -p epdpi-esp --features inkplate-mono-dry
-      - name: Test one-shot powered monochrome refresh with simulated hardware
-        run: cargo +stable test -p epdpi-esp --features inkplate-mono-refresh
       - name: Test full refresh through EpdDisplay with simulated hardware
         run: cargo +stable test -p epdpi-esp --features inkplate-full-refresh
       - name: Test direct public framebuffer refresh with simulated hardware
@@ -128,8 +106,6 @@ jobs:
       - name: Build standard unpatched Inkplate framebuffer example
         working-directory: firmware/inkplate5v2-bringup
         run: bash build-prepared-row-check.sh library-refresh
-      - name: Test legacy comparison state machine with simulated hardware
-        run: cargo +stable test -p epdpi-esp --features inkplate-mono-refresh,inkplate-full-refresh
       - name: Check ordinary read-only image still builds
         working-directory: firmware/inkplate5v2-diagnostic
         run: cargo build --release --target xtensa-esp32-none-elf -Zbuild-std=core,alloc

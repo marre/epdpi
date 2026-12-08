@@ -9,7 +9,7 @@
 #![no_std]
 #![no_main]
 
-#[cfg(any(feature = "clock-probe", all(feature = "direct-clear-dry", not(feature = "direct-clear-powered"))))]
+#[cfg(feature = "clock-probe")]
 mod clock_probe;
 #[cfg(feature = "library-refresh")]
 mod epdpi_example;
@@ -29,11 +29,7 @@ use epdpi_esp::inkplate5v2_bus::{Inkplate5v2Bus, Inkplate5v2DirectPins, Inkplate
 use epdpi_esp::inkplate5v2_power::PmicSnapshot;
 
 #[cfg(any(
-    all(feature = "library-refresh", feature = "mono-dry-check"),
-    all(feature = "direct-clear-dry", feature = "clock-probe"),
-    all(feature = "clock-probe", any(
-        feature = "mono-dry-check", feature = "library-refresh",
-    )),
+    all(feature = "clock-probe", feature = "library-refresh"),
     all(feature = "low-voltage-prep", feature = "pmic-standby-check"),
     all(feature = "low-voltage-prep", feature = "pmic-logic-check"),
     all(feature = "pmic-standby-check", feature = "pmic-logic-check"),
@@ -47,8 +43,8 @@ use epdpi_esp::inkplate5v2_power::PmicSnapshot;
 ))]
 compile_error!("Select exactly one bring-up mode.");
 
-#[cfg(all(feature = "prepared-row-check", not(any(feature = "library-refresh", feature = "direct-clock-probe", feature = "direct-clear-dry"))))]
-compile_error!("Use library-refresh, direct-stop-probe or direct-clear-dry; patched HAL modes have been retired.");
+#[cfg(all(feature = "prepared-row-check", not(any(feature = "library-refresh", feature = "direct-clock-probe"))))]
+compile_error!("Use library-refresh or direct-stop-probe; experimental modes have been retired.");
 
 #[cfg(any(feature = "low-voltage-prep", feature = "pmic-bias-check", feature = "board-row-check"))]
 use esp_hal::{
@@ -167,7 +163,6 @@ fn main() -> ! {
     let config = esp_hal::Config::default();
     // Keep both comparison paths at the CPU speed used by the standalone refreshes.
     #[cfg(any(
-        feature = "mono-dry-240",
         feature = "library-refresh",
         feature = "clock-probe",
     ))]
@@ -199,14 +194,6 @@ fn main() -> ! {
             "ONE-ROW GPIO PULSE PROBE; LOGIC SUPPLY ONLY; OE OFF"
         } else if cfg!(feature = "library-refresh") {
             "EPDPI FRAMEBUFFER EXAMPLE / DIRECT I2S"
-        } else if cfg!(feature = "direct-image-powered") {
-            "EXPERIMENTAL ONE-SHOT DIRECT I2S EIGHT-SHADE IMAGE OR CLEAR"
-        } else if cfg!(feature = "direct-clear-powered") {
-            "EXPERIMENTAL ONE-SHOT DIRECT I2S POWERED CLEAR; 49 PASSES"
-        } else if cfg!(feature = "direct-clear-dry") {
-            "DIRECT I2S CLEAR DRY RUN, 49 PASSES; LOGIC SUPPLY ONLY; OE OFF"
-        } else if cfg!(feature = "mono-dry-check") {
-            "MONOCHROME DRY RUN, 53 PASSES; LOGIC SUPPLY ONLY; OE OFF"
         } else {
             "ONE-SHOT BOARD ROW CHECK; LOGIC SUPPLY ONLY; OE OFF"
         };
@@ -215,7 +202,7 @@ fn main() -> ! {
             esp_hal::system::reset_reason(),
         );
     }
-    #[cfg(any(feature = "mono-dry-check", feature = "library-refresh"))]
+    #[cfg(feature = "library-refresh")]
     esp_println::println!(
         "CPU clock: {} MHz; requested I2S sample clock: 16 MHz.",
         esp_hal::clock::cpu_clock().as_mhz(),
@@ -356,51 +343,6 @@ fn main() -> ! {
             halt();
         }
 
-        #[cfg(all(feature = "direct-clear-dry", not(feature = "direct-clear-powered")))]
-        let profile_direct = {
-            let commands = [
-                ("ARM DIRECT CLEAR DRY", 0u8),
-                ("ARM DIRECT PROFILE DRY", 1u8),
-                ("ARM VENDOR CLEAR DRY", 2u8),
-                ("ARM VENDOR GUARDED DRY", 3u8),
-                ("ARM VENDOR REGISTER DRY", 4u8),
-            ];
-            let Some(profile) = wait_for_arm(&mut arming_uart, &commands) else {
-                esp_println::println!("Arming cancelled. No bias request. Halted.");
-                halt();
-            };
-            esp_println::println!("Starting logic-only direct clear; mode={profile} (0=baseline, 1=profile, 2=vendor scanner, 3=guarded vendor scanner, 4=register snapshot).");
-            profile
-        };
-
-        #[cfg(feature = "direct-image-powered")]
-        #[derive(Clone, Copy, Debug)]
-        enum DirectImage { Clear, Grayscale, Christmas, Bands, BandsPaced, MonoBands, MonoDrive, BandsBitmap, BandsBitmapClean, VendorClear, VendorTrace, VendorCachedSpv, VendorGateGuard }
-        #[cfg(feature = "direct-image-powered")]
-        let direct_image = {
-            let commands = [
-                ("ARM DIRECT CLEAR POWERED", DirectImage::Clear),
-                ("ARM VENDOR CLEAR POWERED", DirectImage::VendorClear),
-                ("ARM VENDOR TRACE POWERED", DirectImage::VendorTrace),
-                ("ARM VENDOR CACHED SPV", DirectImage::VendorCachedSpv),
-                ("ARM VENDOR GATE GUARD", DirectImage::VendorGateGuard),
-                ("ARM DIRECT GRAYSCALE", DirectImage::Grayscale),
-                ("ARM DIRECT CHRISTMAS", DirectImage::Christmas),
-                ("ARM DIRECT BANDS", DirectImage::Bands),
-                ("ARM DIRECT BANDS PACED", DirectImage::BandsPaced),
-                ("ARM DIRECT BANDS BITMAP", DirectImage::BandsBitmap),
-                ("ARM DIRECT BANDS CLEAN BITMAP", DirectImage::BandsBitmapClean),
-                ("ARM DIRECT MONO BANDS", DirectImage::MonoBands),
-                ("ARM DIRECT MONO DRIVE", DirectImage::MonoDrive),
-            ];
-            let Some(image) = wait_for_arm(&mut arming_uart, &commands) else {
-                esp_println::println!("Arming cancelled. No bias request. Halted.");
-                halt();
-            };
-            esp_println::println!("Starting explicitly armed one-shot direct operation: {image:?}.");
-            image
-        };
-
         #[cfg(feature = "clock-probe")]
         let probe_mode = {
             use clock_probe::ProbeMode;
@@ -460,34 +402,19 @@ fn main() -> ! {
             use esp_hal::timer::timg::{MwdtStage, TimerGroup};
             #[cfg(feature = "clock-probe")]
             let timeout = Duration::from_secs(2);
-            #[cfg(all(feature = "direct-clear-dry", not(feature = "direct-clear-powered")))]
-            let timeout = Duration::from_secs(10);
-            #[cfg(feature = "direct-image-powered")]
-            let timeout = Duration::from_secs(8);
             #[cfg(feature = "library-refresh")]
             let timeout = {
                 esp_println::println!("Starting armed EpdDisplay refresh.");
                 Duration::from_secs(10)
             };
-            #[cfg(not(any(feature = "library-refresh", feature = "clock-probe", feature = "direct-image-powered", all(feature = "direct-clear-dry", not(feature = "direct-clear-powered")))))]
+            #[cfg(not(any(feature = "library-refresh", feature = "clock-probe")))]
             let timeout = {
-                let (command, timeout) = if cfg!(feature = "direct-clear-powered") {
-                    ("ARM DIRECT CLEAR POWERED", Duration::from_secs(8))
-                } else if cfg!(feature = "mono-dry-check") {
-                    ("ARM MONO DRY RUN", Duration::from_secs(30))
-                } else {
-                    ("ARM BOARD ROW", Duration::from_secs(2))
-                };
-                if wait_for_arm(&mut arming_uart, &[(command, ())]).is_none() {
+                if wait_for_arm(&mut arming_uart, &[("ARM BOARD ROW", ())]).is_none() {
                     esp_println::println!("Arming cancelled. Halted.");
                     halt();
                 }
-                if cfg!(feature = "direct-clear-powered") {
-                    esp_println::println!("Starting explicitly armed one-shot powered direct clear.");
-                } else {
-                    esp_println::println!("Starting logic-only scan diagnostic.");
-                }
-                timeout
+                esp_println::println!("Starting logic-only scan diagnostic.");
+                Duration::from_secs(2)
             };
             let mut watchdog = TimerGroup::new(peripherals.TIMG0).wdt;
             watchdog.set_timeout(MwdtStage::Stage0, timeout);
@@ -503,25 +430,8 @@ fn main() -> ! {
             ckv: Flex::new(peripherals.GPIO32),
             sph: Flex::new(peripherals.GPIO33),
         };
-        #[cfg(any(feature = "clock-probe", all(feature = "direct-clear-dry", not(feature = "direct-clear-powered"))))]
+        #[cfg(feature = "clock-probe")]
         let mut pins = pins;
-        #[cfg(all(feature = "direct-clear-dry", not(feature = "direct-clear-powered")))]
-        let vendor_capture = if profile_direct == 3 {
-            use esp_hal::pcnt::Unit;
-            Some(clock_probe::Capture::new(
-                [
-                    Unit::new(peripherals.PCNT0_UNIT0),
-                    Unit::new(peripherals.PCNT0_UNIT1),
-                    Unit::new(peripherals.PCNT0_UNIT2),
-                    Unit::new(peripherals.PCNT0_UNIT3),
-                    Unit::new(peripherals.PCNT0_UNIT4),
-                ],
-                &mut pins.sph,
-                &mut pins.le,
-            ))
-        } else {
-            None
-        };
         #[cfg(feature = "clock-probe")]
         let capture = {
             use esp_hal::pcnt::Unit;
@@ -555,17 +465,6 @@ fn main() -> ! {
             }
         };
         let tx = Inkplate5v2Tx::new(peripherals.I2S1, peripherals.DMA_I2S1, tx_buffer, pixel_pins);
-        #[cfg(feature = "direct-clear-dry")]
-        let tx = tx.with_reference_row();
-        #[cfg(all(feature = "direct-clear-dry", not(feature = "direct-clear-powered")))]
-        let tx = if profile_direct == 3 { tx.with_clock_probe_inputs() } else { tx };
-        #[cfg(feature = "direct-image-powered")]
-        let tx = if matches!(direct_image, DirectImage::MonoDrive) {
-            esp_println::println!("I2S pad drive: vendor FUN_DRV=3 (CL and D0..D7).");
-            tx.with_vendor_pad_drive()
-        } else {
-            tx
-        };
         #[cfg(feature = "clock-probe")]
         let tx = match probe_mode {
             clock_probe::ProbeMode::Ws => tx.with_clock_probe_inputs(),
@@ -671,164 +570,9 @@ fn main() -> ! {
             halt();
         }
 
-        #[cfg(feature = "mono-dry-check")]
-        {
-            #[cfg(all(feature = "direct-clear-powered", not(feature = "direct-image-powered")))]
-            let (result, shutdown) = {
-                let check = bus.check_direct_clear_powered();
-                (check.scan, check.shutdown)
-            };
-            #[cfg(feature = "direct-image-powered")]
-            let (result, shutdown) = {
-                let check = match direct_image {
-                    DirectImage::Grayscale => bus.check_direct_grayscale_powered(false),
-                    DirectImage::Christmas => bus.check_direct_grayscale_powered(true),
-                    DirectImage::Bands => bus.check_direct_bands_powered(),
-                    DirectImage::BandsPaced => bus.check_direct_bands_paced(),
-                    DirectImage::BandsBitmap => bus.check_direct_bands_bitmap(),
-                    DirectImage::BandsBitmapClean => bus.check_direct_bands_bitmap_clean(),
-                    DirectImage::MonoBands | DirectImage::MonoDrive => bus.check_direct_mono_bands(),
-                    DirectImage::Clear => bus.check_direct_clear_powered(),
-                    DirectImage::VendorClear => bus.check_vendor_clear_powered(),
-                    DirectImage::VendorTrace => bus.check_vendor_clear_trace(),
-                    DirectImage::VendorCachedSpv => bus.check_vendor_clear_cached_spv(),
-                    DirectImage::VendorGateGuard => bus.check_vendor_clear_gate_guard(),
-                };
-                (check.scan, check.shutdown)
-            };
-            #[cfg(all(feature = "direct-clear-dry", not(feature = "direct-clear-powered")))]
-            let result = match profile_direct {
-                1 => bus.check_direct_clear_profile(),
-                2 => bus.check_vendor_clear_dry(),
-                4 => bus.check_vendor_register_dry(),
-                3 => {
-                    let Some(capture) = vendor_capture.as_ref() else {
-                        esp_println::println!("FAIL: missing pad capture.");
-                        halt();
-                    };
-                    let mut samples = [[0i16; 5]; 4];
-                    let mut sampled = 0;
-                    let result = bus.check_vendor_clear_guarded_dry(
-                        || capture.restart(),
-                        || {
-                            if let Some(slot) = samples.get_mut(sampled) {
-                                *slot = capture.sample();
-                                sampled += 1;
-                                if sampled < samples.len() { capture.restart(); }
-                            }
-                        },
-                    );
-                    capture.stop();
-                    for (row, &[cl, sph, d0, d1, le]) in samples[..sampled].iter().enumerate() {
-                        esp_println::println!("Guarded row {row}, first lightening frame (AA): CL={cl}; SPH-low={sph}; D0={d0}; D1={d1}; LE={le}");
-                    }
-                    esp_println::println!("Guarded pad samples: {sampled}/4; counts at MCU pads, not pulse width or panel-side measurements.");
-                    result
-                }
-                _ => bus.check_direct_clear_dry(),
-            };
-            let final_snapshot = bus.inspect();
-            watchdog.disable();
-            match final_snapshot.as_ref() {
-                Ok(snapshot) => log_snapshot(*snapshot),
-                Err(error) => esp_println::println!("Final PCAL readback failed: {error:?}"),
-            }
-            #[cfg(feature = "direct-clear-powered")]
-            if let Err(error) = shutdown {
-                esp_println::println!("FAIL: shutdown unverified: {error:?}");
-                if let Err(scan_error) = result {
-                    esp_println::println!("Scan error: {scan_error:?}");
-                }
-                esp_println::println!("PMIC fault evidence: {:?}", bus.power().pmic_fault_snapshot());
-                halt();
-            }
-            let awake_off_verified = !cfg!(feature = "direct-clear-powered")
-                || bus.power().pmic_fault_snapshot().awake_off_verified;
-            #[cfg(feature = "direct-image-powered")]
-            let expected_passes = match direct_image {
-                DirectImage::Clear | DirectImage::VendorClear | DirectImage::VendorTrace | DirectImage::VendorCachedSpv | DirectImage::VendorGateGuard => 49,
-                DirectImage::MonoBands | DirectImage::MonoDrive => 53,
-                _ => 58,
-            };
-            #[cfg(not(feature = "direct-image-powered"))]
-            let expected_passes = 49;
-            match (result, final_snapshot) {
-                (Ok(timing), Ok(snapshot)) if !snapshot.pgood_pin_high() && !snapshot.clock_enabled()
-                    && awake_off_verified && (!cfg!(feature = "direct-clear-dry") || timing.passes == expected_passes) => {
-                    let row = &timing.row_timing;
-                    if let Some(words) = &timing.vendor_registers {
-                        esp_println::println!("TRACE I2S CONF CONF2 SAMPLE_RATE CLKM FIFO CONF1 CHAN TIMING: {:08X?}", &words[..8]);
-                        esp_println::println!("TRACE GPIO MATRIX pins [0,4,5,18,19,23,25,26,27,2,32,33]: {:08X?}", &words[8..20]);
-                        esp_println::println!("TRACE DMA control, first word, last pixel word, last padding word: {:08X?}", &words[20..]);
-                    }
-                    if let Some(trace) = &timing.vendor_trace {
-                        esp_println::println!("TRACE live PMIC regs [01,02,03,04,09,0A,0B,0C,0F]: {:02X?}", trace.pmic);
-                        esp_println::println!("TRACE frames (gate_us, frame_us, gap_us):");
-                        for (i, frame) in trace.frames.iter().enumerate() {
-                            esp_println::println!("TRACE frame {i}: {frame:?}");
-                        }
-                        for (f, rows) in trace.rows.iter().enumerate() {
-                            for (r, row) in rows.iter().enumerate() {
-                                esp_println::println!("TRACE row {f}/{r}: start_callback/EOF_callback/latch_complete us={row:?}");
-                            }
-                        }
-                    }
-                    if timing.gray_phase_us.iter().any(|&us| us != 0) {
-                        esp_println::println!("Grayscale phase durations (us): {:?}", timing.gray_phase_us);
-                    }
-                    if timing.bitmap_clean_frames != 0 {
-                        esp_println::println!("Bitmap cleaning: {} frames; min/max={} / {} us.",
-                            timing.bitmap_clean_frames, timing.bitmap_clean_min_us, timing.bitmap_clean_max_us);
-                    }
-                    if row.rows == 0 {
-                        esp_println::println!("Row timing: {} samples (instrumentation disabled).", row.rows);
-                    } else {
-                        esp_println::println!("Row timing: {} samples; total/max in us", row.rows);
-                        for (label, phase) in [
-                            ("stage", &row.stage), ("prime", &row.prime), ("TX", &row.tx),
-                            ("reclaim", &row.reclaim), ("latch", &row.latch),
-                        ] {
-                            esp_println::println!("  {label}: {} / {}", phase.total_us, phase.max_us);
-                        }
-                        esp_println::println!(
-                            "Outside measured row phases: {} us",
-                            timing.scan_us.saturating_sub(row.total_us()),
-                        );
-                    }
-                    #[cfg(all(feature = "direct-clear-powered", not(feature = "direct-image-powered")))]
-                    let (kind, status) = ("direct clear powered", "awake PMIC off and shutdown verified");
-                    #[cfg(feature = "direct-image-powered")]
-                    let (kind, status) = (
-                        match direct_image {
-                            DirectImage::Clear => "direct clear powered",
-                            DirectImage::VendorClear | DirectImage::VendorTrace | DirectImage::VendorCachedSpv | DirectImage::VendorGateGuard => "guarded vendor clear powered",
-                            DirectImage::MonoBands | DirectImage::MonoDrive => "direct monochrome bands powered",
-                            _ => "direct grayscale powered",
-                        },
-                        "awake PMIC off and shutdown verified",
-                    );
-                    #[cfg(not(feature = "direct-clear-powered"))]
-                    let (kind, status) = ("direct clear dry", "bias never requested; shutdown verified");
-                    esp_println::println!(
-                        "PASS: {} {kind} passes; min/max={} / {} us; scan={} us; {status}.",
-                        timing.passes, timing.min_pass_us, timing.max_pass_us, timing.scan_us,
-                    );
-                }
-                (Err(error), _) => {
-                    esp_println::println!("FAIL: scan: {error:?}");
-                    esp_println::println!("PMIC fault evidence: {:?}", bus.power().pmic_fault_snapshot());
-                }
-                _ => esp_println::println!("FAIL: final shutdown readback."),
-            }
-            halt();
-        }
-
         #[cfg(all(
             feature = "board-row-check",
-            not(any(
-                feature = "mono-dry-check",
-                feature = "library-refresh",
-            ))
+            not(feature = "library-refresh")
         ))]
         {
             use epdpi_esp::inkplate5v2_bus::INKPLATE5V2_ROW_BYTES;

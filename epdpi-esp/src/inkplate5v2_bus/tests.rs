@@ -231,9 +231,7 @@ struct FakeTx {
     repeated_frames: usize,
     #[cfg(feature = "inkplate-direct-full-refresh")]
     disable_repeated: bool,
-    #[cfg(feature = "inkplate-mono-dry")]
-    packed_rows: usize,
-    #[cfg(any(feature = "inkplate-direct-image-powered", feature = "inkplate-mono-refresh"))]
+    #[cfg(feature = "inkplate-direct-full-refresh")]
     frame_samples: Vec<[u8; INKPLATE5V2_ROW_BYTES]>,
     prepared: bool,
     released: bool,
@@ -265,23 +263,16 @@ impl Inkplate5v2Dma for FakeTx {
         if let Some(trace) = &self.trace { trace.borrow_mut().push("clock-data-high-z"); }
         Ok(())
     }
-    fn prepare_vendor_row(&mut self, _: &[u8]) -> Result<(), Self::Error> {
+    fn prepare_vendor_row(&mut self, _row: &[u8]) -> Result<(), Self::Error> {
+        #[cfg(feature = "inkplate-direct-full-refresh")]
+        if self.transmissions.is_multiple_of(INKPLATE5V2_ROWS) {
+            self.frame_samples.push(_row.try_into().unwrap());
+        }
         self.preparations += 1;
         self.prepared = true;
         if let Some(trace) = &self.trace { trace.borrow_mut().push("dma-prepared"); }
         Ok(())
     }
-    #[cfg(feature = "inkplate-mono-dry")]
-    fn stage_packed_row(&mut self, _row: &PackedMonoRow) -> Result<(), Self::Error> {
-        #[cfg(any(feature = "inkplate-direct-image-powered", feature = "inkplate-mono-refresh"))]
-        if self.transmissions.is_multiple_of(INKPLATE5V2_ROWS) {
-            self.frame_samples.push(*_row.as_bytes());
-        }
-        self.packed_rows += 1;
-        self.prepared = true;
-        Ok(())
-    }
-
     async fn send_prepared_row(&mut self) -> Result<(), Self::Error> {
         assert!(self.prepared);
         self.prepared = false;
@@ -667,207 +658,51 @@ fn failed_priming_never_clocks_the_row_and_releases_the_board() {
     assert_eq!(i2c.pmic_enable, 0);
 }
 
-#[cfg(feature = "inkplate-mono-dry")]
+#[cfg(feature = "inkplate-direct-full-refresh")]
 #[test]
-fn mono_dry_runs_every_pass_and_leaves_bias_off() {
-    let mut bus = bus();
-    let result = bus.check_mono_dry().unwrap();
-    assert_eq!(result.passes, 53);
-    assert_eq!(result.row_timing.rows, 53 * INKPLATE5V2_ROWS);
-    let (tx, power, _) = bus.release();
-    assert_eq!(tx.transmissions, 53 * INKPLATE5V2_ROWS);
-    assert_eq!(tx.packed_rows, tx.transmissions);
-    assert_eq!(tx.preparations, 0);
-    let (i2c, _) = power.release();
-    for &(address, register, value) in &i2c.writes {
-        if (address, register) == (0x20, 2) {
-            assert_eq!(value & 0x33, 0, "OE, GMOD, PWRUP and VCOM stay low");
-        }
-        if (address, register) == (0x48, 1) {
-            assert!(matches!(value, 0 | 0x20));
-        }
-    }
-}
-
-#[cfg(feature = "inkplate-direct-clear-dry")]
-#[test]
-fn direct_clear_dry_matches_clear_frame_count_and_fails_closed() {
-    for fail_after in [None, Some(720), Some(35_279)] {
-        let mut bus = bus().with_eof_source_start();
-        bus.tx.fail_after = fail_after;
-        let result = bus.check_direct_clear_dry();
-        assert_eq!(bus.tx.transmissions, fail_after.unwrap_or(49 * INKPLATE5V2_ROWS));
-        if fail_after.is_some() {
-            assert!(matches!(result, Err(Inkplate5v2BusError::Dma(BusFault))));
-        } else {
-            let timing = result.unwrap();
-            assert_eq!(timing.passes, 49);
-            assert_eq!(timing.row_timing.rows, 0);
-        }
-        assert!(matches!(bus.check_direct_clear_dry(), Err(Inkplate5v2BusError::Faulted)));
-        let snapshot = bus.inspect().unwrap();
-        assert!(!snapshot.clock_enabled() && !snapshot.pgood_pin_high());
-        let (tx, power, pins) = bus.release();
-        assert!(tx.released && pins.ckv.released && pins.sph.released && pins.le.released);
-        let (i2c, _) = power.release();
-        assert_eq!(i2c.pmic_enable, 0);
-        for &(address, register, value) in &i2c.writes {
-            if (address, register) == (0x20, 2) {
-                assert_eq!(value & 0x33, 0);
-            }
-            if (address, register) == (0x48, 1) {
-                assert!(matches!(value, 0 | 0x20));
-            }
-        }
-    }
-}
-
-#[cfg(feature = "inkplate-direct-clear-dry")]
-#[test]
-fn direct_clear_profile_samples_every_row_and_never_requests_bias() {
-    let mut bus = bus();
-    let timing = bus.check_direct_clear_profile().unwrap();
-    assert_eq!(timing.passes, 49);
-    assert_eq!(timing.row_timing.rows, 49 * INKPLATE5V2_ROWS);
-    assert_eq!(bus.tx.transmissions, timing.row_timing.rows);
-    assert!(bus.tx.released);
-    assert!(matches!(bus.check_direct_clear_profile(), Err(Inkplate5v2BusError::Faulted)));
-    let (_, power, _) = bus.release();
-    let (i2c, _) = power.release();
-    assert_eq!(i2c.pmic_enable, 0);
-    for &(address, register, value) in &i2c.writes {
-        if (address, register) == (0x20, 2) {
-            assert_eq!(value & 0x33, 0);
-        }
-        if (address, register) == (0x48, 1) {
-            assert!(matches!(value, 0 | 0x20));
-        }
-    }
-}
-
-#[cfg(feature = "inkplate-direct-image-powered")]
-#[test]
-fn direct_grayscale_images_complete_all_phases_and_fail_closed() {
-    for (christmas, fail_after) in [(false, None), (true, None), (false, Some(48 * INKPLATE5V2_ROWS + 1))] {
-        let mut bus = bus();
-        bus.tx.fail_after = fail_after;
-        assert!(matches!(bus.set_power(true), Err(Inkplate5v2BusError::HardwareNotValidated)));
-        let check = bus.check_direct_grayscale_powered(christmas);
-        check.shutdown.unwrap();
-        assert_eq!(bus.tx.transmissions, fail_after.unwrap_or(58 * INKPLATE5V2_ROWS));
-        if fail_after.is_some() {
-            assert!(matches!(check.scan, Err(Inkplate5v2BusError::Dma(BusFault))));
-        } else {
-            let timing = check.scan.unwrap();
-            assert_eq!(timing.passes, 58);
-            assert_eq!(timing.row_timing.rows, 0);
-        }
-        assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
-        assert!(matches!(bus.check_direct_clear_powered().scan, Err(Inkplate5v2BusError::Faulted)));
-        let snapshot = bus.inspect().unwrap();
-        assert!(!snapshot.clock_enabled() && !snapshot.pgood_pin_high());
-        let (tx, power, pins) = bus.release();
-        assert!(tx.released && pins.ckv.released && pins.sph.released && pins.le.released);
-        let (i2c, _) = power.release();
-        assert_eq!(i2c.pmic_enable, 0);
-        assert_eq!(i2c.regs0[2] & 0x3f, 0);
-    }
-}
-
-#[cfg(feature = "inkplate-direct-image-powered")]
-#[test]
-fn direct_uniform_bands_complete_58_frames_and_release_power() {
-    use epdpi::{Ed052tc4, EpdPanel};
-    // Check the actual DMA-bound row sampled at the beginning of every
-    // frame, not just the generator or the count of accepted rows.
-    for mode in 0..4 {
-        let mut bus = bus();
-        let check = match mode {
-            0 => bus.check_direct_bands_powered(),
-            1 => bus.check_direct_bands_paced(),
-            2 => bus.check_direct_bands_bitmap(),
-            _ => bus.check_direct_bands_bitmap_clean(),
-        };
-        check.shutdown.unwrap();
-        let timing = check.scan.unwrap();
-        assert_eq!(timing.passes, 58);
-        assert_eq!(timing.bitmap_clean_frames, if mode == 3 { 23 } else { 0 });
-        assert_eq!(timing.row_timing.rows, 0);
-        assert_eq!(bus.tx.transmissions, 58 * INKPLATE5V2_ROWS);
-        assert_eq!(bus.tx.frame_samples.len(), 58);
-        let mut frame = 0;
-        for &(code, repeat) in Ed052tc4::CLEAR_SEQUENCE {
-            for _ in 0..repeat {
-                assert_eq!(&bus.tx.frame_samples[frame][..320], &[code as u8 * 0x55; 320]);
-                frame += 1;
-            }
-        }
-        assert_eq!(frame, 48);
-        for phase in 0..9 {
-            let row = &bus.tx.frame_samples[48 + phase];
-            // Eight 40-byte uniform bands, reversed by board packing.
-            // A uniform byte is invariant under the within-word swap.
-            for (band, bytes) in row[..320].chunks_exact(40).enumerate() {
-                let shade = 7 - band;
-                let code = Ed052tc4::WAVEFORM_LUT[shade * 2 * 9 + phase];
-                assert_eq!(bytes, &[code * 0x55; 40]);
-            }
-            assert_eq!(&row[320..], &[0; 16]);
-        }
-        assert_eq!(&bus.tx.frame_samples[57][..320], &[0xff; 320]);
-        assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
-        assert!(bus.tx.released);
-        assert!(matches!(bus.check_direct_bands_powered().scan, Err(Inkplate5v2BusError::Faulted)));
-        let (_, power, _) = bus.release();
-        let (i2c, _) = power.release();
-        assert_eq!(i2c.pmic_enable, 0);
-    }
-
-    let mut bus = bus();
-    let check = bus.check_direct_mono_bands();
-    check.shutdown.unwrap();
-    assert_eq!(check.scan.unwrap().passes, 53);
-    assert_eq!(bus.tx.transmissions, 53 * INKPLATE5V2_ROWS);
-    for (frame, white) in [(48, 0xff), (49, 0xff), (50, 0xff), (51, 0xaa)] {
-        for (band, bytes) in bus.tx.frame_samples[frame][..320].chunks_exact(40).enumerate() {
-            assert_eq!(bytes, &[if band % 2 == 0 { white } else { 0x55 }; 40]);
-        }
-    }
-    assert_eq!(&bus.tx.frame_samples[52][..320], &[0; 320]);
-    assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
-    assert!(bus.tx.released);
-}
-
-#[cfg(feature = "inkplate-direct-clear-powered")]
-#[test]
-fn direct_powered_clear_is_one_shot_and_shuts_down_even_on_dma_failure() {
+fn public_clear_matches_every_waveform_frame_and_contains_dma_failures() {
+    use epdpi::{Ed052tc4, EpdDisplayBuilder, EpdPanel, RefreshError};
+    use epdpi::waveform::WaveformEngine;
     for fail_after in [None, Some(0), Some(720), Some(35_279)] {
         let mut i2c = FakeI2c::fresh();
         i2c.pgood_requires_pullup = true;
         i2c.pgood_releases_in_sleep = true;
-        let mut bus = bus_with_i2c(i2c);
-        assert!(matches!(bus.set_power(true), Err(Inkplate5v2BusError::HardwareNotValidated)));
+        let mut bus = bus_with_i2c(i2c).with_full_refresh();
         bus.tx.fail_after = fail_after;
-        let check = bus.check_direct_clear_powered();
-        check.shutdown.unwrap();
+        let mut previous = std::vec![0; Ed052tc4::FB_BYTES];
+        let mut line = [0; INKPLATE5V2_ROW_BYTES];
+        let mut display = EpdDisplayBuilder::<Ed052tc4>::new()
+            .build(bus, &mut previous, &mut line).unwrap();
+        let result = display.clear();
+        let mut bus = display.release();
         assert_eq!(bus.tx.transmissions, fail_after.unwrap_or(49 * INKPLATE5V2_ROWS));
         if fail_after.is_some() {
-            assert!(matches!(check.scan, Err(Inkplate5v2BusError::Dma(BusFault))));
+            assert!(matches!(result, Err(RefreshError::Bus(Inkplate5v2BusError::Dma(BusFault)))));
+            assert!(matches!(bus.set_power(true), Err(Inkplate5v2BusError::Faulted)));
+            assert!(previous.iter().all(|&b| b == 0));
         } else {
-            let timing = check.scan.unwrap();
-            assert_eq!(timing.passes, 49);
-            assert_eq!(timing.row_timing.rows, 0);
+            result.unwrap();
+            assert_eq!(bus.full_refresh_timing().frames, 49);
+            assert!(previous.iter().all(|&b| b == 0xff));
+            let mut expected = [0; INKPLATE5V2_ROW_BYTES];
+            let mut frame = 0;
+            for &(code, count) in Ed052tc4::CLEAR_SEQUENCE {
+                WaveformEngine::uniform_scanline::<Ed052tc4>(code, &mut expected);
+                for _ in 0..count {
+                    assert_eq!(bus.tx.frame_samples[frame], expected);
+                    frame += 1;
+                }
+            }
+            WaveformEngine::uniform_scanline::<Ed052tc4>(Ed052tc4::POST_REFRESH_CODE, &mut expected);
+            assert_eq!(bus.tx.frame_samples[frame], expected);
+            assert_eq!(frame + 1, 49);
         }
         assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
-        assert!(matches!(bus.check_direct_clear_powered().scan, Err(Inkplate5v2BusError::Faulted)));
         let snapshot = bus.inspect().unwrap();
         assert!(!snapshot.clock_enabled() && !snapshot.pgood_pin_high());
         let (tx, power, pins) = bus.release();
         assert!(tx.released && pins.ckv.released && pins.sph.released && pins.le.released);
         let (i2c, _) = power.release();
-        assert!(i2c.writes.iter().any(|&(address, reg, value)|
-            (address, reg) == (0x20, 2) && value & 0x31 == 0x31
-        ));
         assert_eq!(i2c.pmic_enable, 0);
         assert_eq!(i2c.regs0[0x46] & 0x80, 0);
         assert_eq!(i2c.regs0[2] & 0x3f, 0);
@@ -875,23 +710,44 @@ fn direct_powered_clear_is_one_shot_and_shuts_down_even_on_dma_failure() {
     }
 }
 
-#[cfg(feature = "inkplate-direct-clear-powered")]
+#[cfg(feature = "inkplate-direct-full-refresh")]
 #[test]
-fn direct_powered_clear_never_scans_or_asserts_oe_without_pgood() {
+fn public_refresh_never_scans_or_asserts_oe_without_pgood() {
     let i2c = FakeI2c::fresh();
     i2c.rails_ready.set(false);
-    let mut bus = bus_with_i2c(i2c);
-    let check = bus.check_direct_clear_powered();
-    assert!(matches!(check.scan, Err(Inkplate5v2BusError::Power(PowerError::PowerGoodTimeout(0)))));
-    check.shutdown.unwrap();
+    let mut bus = bus_with_i2c(i2c).with_full_refresh();
+    assert!(matches!(bus.set_power(true), Err(Inkplate5v2BusError::Power(PowerError::PowerGoodTimeout(0)))));
     assert_eq!(bus.tx.transmissions, 0);
     assert!(bus.tx.released);
     let (_, power, _) = bus.release();
     let (i2c, _) = power.release();
     assert!(i2c.writes.iter().all(|&(address, reg, value)|
-        (address, reg) != (0x20, 2) || value & 1 == 0
-    ));
+        (address, reg) != (0x20, 2) || value & 1 == 0));
     assert_eq!(i2c.pmic_enable, 0);
+}
+
+#[cfg(feature = "inkplate-direct-full-refresh")]
+#[test]
+fn public_grayscale_drawing_failure_preserves_previous_record() {
+    use epdpi::{Ed052tc4, EpdDisplayBuilder, EpdFrameBuffer, EpdPanel, RefreshError, RefreshMode};
+    let mut bus = bus().with_full_refresh();
+    let fail_after = 48 * INKPLATE5V2_ROWS + 357;
+    bus.tx.fail_after = Some(fail_after);
+    let mut current = std::vec![0xff; Ed052tc4::FB_BYTES];
+    let mut previous = std::vec![0; Ed052tc4::FB_BYTES];
+    let mut line = [0; INKPLATE5V2_ROW_BYTES];
+    let fb = EpdFrameBuffer::<Ed052tc4>::new(&mut current).unwrap();
+    let mut display = EpdDisplayBuilder::<Ed052tc4>::new()
+        .build(bus, &mut previous, &mut line).unwrap();
+    assert!(matches!(display.refresh(&fb, RefreshMode::Quality16),
+        Err(RefreshError::Bus(Inkplate5v2BusError::Dma(BusFault)))));
+    let mut bus = display.release();
+    assert!(previous.iter().all(|&b| b == 0));
+    assert_eq!(bus.tx.transmissions, fail_after);
+    assert_eq!(bus.full_refresh_timing().frames, 48);
+    assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
+    assert!(bus.tx.released);
+    assert!(matches!(bus.set_power(true), Err(Inkplate5v2BusError::Faulted)));
 }
 
 #[cfg(feature = "inkplate-full-refresh")]
@@ -926,8 +782,6 @@ fn epdpi_quality_refresh_runs_complete_frames_twice_and_releases_the_panel() {
     assert_eq!(timing.frames, 58);
     assert!(timing.max_frame_us >= timing.min_frame_us);
     assert!(timing.scan_us >= timing.max_frame_us);
-    #[cfg(feature = "inkplate-mono-dry")]
-    assert_eq!(bus.mono_row_timing.rows, 0);
     assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
     let snapshot = bus.inspect().unwrap();
     assert!(!snapshot.pgood_pin_high());
@@ -992,148 +846,6 @@ fn full_refresh_deadline_turns_power_off_and_latches_fault() {
     assert!(matches!(bus.set_power(true), Err(Inkplate5v2BusError::Faulted)));
     let (_, power, _) = bus.release();
     let (i2c, _) = power.release();
-    assert_eq!(i2c.pmic_enable, 0);
-}
-
-#[cfg(feature = "inkplate-mono-refresh")]
-#[test]
-fn patched_hal_bands_use_same_waveform_and_shutdown_without_profiling() {
-    use epdpi::{Ed052tc4, EpdPanel};
-    for grayscale in [false, true] {
-        let mut bus = bus();
-        let check = bus.check_hal_bands(grayscale);
-        check.shutdown.unwrap();
-        let timing = check.scan.unwrap();
-        let frames = if grayscale { 58 } else { 53 };
-        assert_eq!(timing.passes, frames);
-        assert_eq!(timing.row_timing.rows, 0);
-        assert_eq!(bus.tx.transmissions, frames * INKPLATE5V2_ROWS);
-        assert_eq!(bus.tx.frame_samples.len(), frames);
-        let mut frame = 0;
-        for &(code, repeat) in Ed052tc4::CLEAR_SEQUENCE {
-            for _ in 0..repeat {
-                assert_eq!(&bus.tx.frame_samples[frame][..320], &[code as u8 * 0x55; 320]);
-                frame += 1;
-            }
-        }
-        assert_eq!(frame, 48);
-        if grayscale {
-            for phase in 0..9 {
-                for (band, bytes) in bus.tx.frame_samples[48 + phase][..320].chunks_exact(40).enumerate() {
-                    assert_eq!(bytes, &[Ed052tc4::WAVEFORM_LUT[(7 - band) * 2 * 9 + phase] * 0x55; 40]);
-                }
-            }
-            assert_eq!(&bus.tx.frame_samples[57][..320], &[0xff; 320]);
-        } else {
-            for (frame, white) in [(48, 0xff), (49, 0xff), (50, 0xff), (51, 0xaa)] {
-                for (band, bytes) in bus.tx.frame_samples[frame][..320].chunks_exact(40).enumerate() {
-                    assert_eq!(bytes, &[if band % 2 == 0 { white } else { 0x55 }; 40]);
-                }
-            }
-            assert_eq!(&bus.tx.frame_samples[52][..320], &[0; 320]);
-        }
-        assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
-        assert!(bus.tx.released);
-        assert!(matches!(bus.check_hal_bands(grayscale).scan, Err(Inkplate5v2BusError::Faulted)));
-        let (_, power, _) = bus.release();
-        let (i2c, _) = power.release();
-        assert_eq!(i2c.pmic_enable, 0);
-    }
-}
-
-#[cfg(feature = "inkplate-mono-refresh")]
-#[test]
-fn armed_mono_refresh_is_one_shot_and_releases_the_panel() {
-    let mut i2c = FakeI2c::fresh();
-    i2c.pgood_requires_pullup = true;
-    i2c.pgood_releases_in_sleep = true;
-    let mut bus = bus_with_i2c(i2c);
-    assert!(matches!(bus.set_power(true), Err(Inkplate5v2BusError::HardwareNotValidated)));
-    let check = bus.check_mono_refresh();
-    let timing = check.scan.unwrap();
-    check.shutdown.unwrap();
-    assert_eq!(timing.passes, 53);
-    assert_eq!(timing.row_timing.rows, 53 * INKPLATE5V2_ROWS);
-    assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
-    assert!(matches!(bus.check_mono_refresh().scan, Err(Inkplate5v2BusError::Faulted)));
-
-    let (tx, power, pins) = bus.release();
-    assert!(tx.released && pins.ckv.released && pins.sph.released && pins.le.released);
-    let (i2c, _) = power.release();
-    assert!(i2c.writes.iter().any(|&(address, reg, value)|
-        (address, reg) == (0x20, 2) && value & 0x31 == 0x31
-    ));
-    assert_eq!(i2c.pmic_enable, 0);
-    assert_eq!(i2c.regs0[0x46] & 0x80, 0);
-    assert_eq!(i2c.regs0[2] & 0x3f, 0);
-    assert_eq!(i2c.regs0[3] & 1, 0);
-}
-
-#[cfg(feature = "inkplate-mono-refresh")]
-#[test]
-fn both_new_images_complete_the_powered_waveform() {
-    for pattern in [MonoPattern::InvertedCheckerboard, MonoPattern::Departures] {
-        let mut bus = bus();
-        let check = bus.check_mono_pattern(pattern);
-        check.shutdown.unwrap();
-        let timing = check.scan.unwrap();
-        assert_eq!(timing.passes, 53);
-        assert_eq!(timing.row_timing.rows, 53 * INKPLATE5V2_ROWS);
-        assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
-    }
-}
-
-#[cfg(feature = "inkplate-mono-refresh")]
-#[test]
-fn grayscale_refresh_completes_every_pass_and_shuts_down() {
-    for pattern in [MonoPattern::Grayscale, MonoPattern::Christmas] {
-        let mut bus = bus();
-        let check = bus.check_mono_pattern(pattern);
-        check.shutdown.unwrap();
-        let timing = check.scan.unwrap();
-        assert_eq!(timing.passes, 58);
-        assert_eq!(timing.row_timing.rows, 58 * INKPLATE5V2_ROWS);
-        assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
-        assert!(bus.tx.released);
-    }
-}
-
-#[cfg(feature = "inkplate-mono-refresh")]
-#[test]
-fn armed_mono_refresh_contains_a_dma_failure() {
-    let mut bus = bus();
-    bus.tx.fail_send = true;
-    let check = bus.check_mono_refresh();
-    assert!(matches!(check.scan, Err(Inkplate5v2BusError::Dma(BusFault))));
-    check.shutdown.unwrap();
-    assert!(bus.power().pmic_fault_snapshot().awake_off_verified);
-    assert!(bus.tx.released);
-    assert_eq!(bus.tx.transmissions, 0);
-    let (_, power, _) = bus.release();
-    let (i2c, _) = power.release();
-    assert_eq!(i2c.pmic_enable, 0);
-    assert_eq!(i2c.regs0[2] & 0x3f, 0);
-    assert_eq!(i2c.regs0[3] & 1, 0);
-}
-
-#[cfg(feature = "inkplate-mono-refresh")]
-#[test]
-fn armed_mono_refresh_never_asserts_oe_without_pgood() {
-    let i2c = FakeI2c::fresh();
-    i2c.rails_ready.set(false);
-    let mut bus = bus_with_i2c(i2c);
-    let check = bus.check_mono_refresh();
-    assert!(matches!(
-        check.scan,
-        Err(Inkplate5v2BusError::Power(PowerError::PowerGoodTimeout(0)))
-    ));
-    check.shutdown.unwrap();
-    assert_eq!(bus.tx.transmissions, 0);
-    let (_, power, _) = bus.release();
-    let (i2c, _) = power.release();
-    assert!(i2c.writes.iter().all(|&(address, reg, value)|
-        (address, reg) != (0x20, 2) || value & 1 == 0
-    ));
     assert_eq!(i2c.pmic_enable, 0);
 }
 

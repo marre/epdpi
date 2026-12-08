@@ -75,9 +75,11 @@ The original staged bring-up instructions, test commands, measurements
 and investigation notes are retained in [BRINGUP-HISTORY.md](BRINGUP-HISTORY.md).
 They describe experimental paths and superseded build instructions;
 use the standard build above for normal applications. The patched HAL firmware modes have been retired. Their source and patch
-can be recovered from commit bad97e3 if needed. The direct I2S probes,
-fixed-image diagnostics, low-voltage diagnostics and host regressions
-remain available; see the build script for the supported modes.
+can be recovered from commit bad97e3 if needed. The direct I2S row/repeated-frame probes and low-voltage diagnostics
+remain available. Fixed-image experiments, including bitmap cleaning,
+pacing and alternate pad drive, have also been retired; their sources
+remain in commit 59d6403. The public framebuffer path replaces them.
+Tests now exercise the public clear and drawing error paths.
 
 See also the [board research](../../docs/inkplate5v2-research.md),
 [waveform research](../../docs/inkplate5v2-waveform-research.md) and

@@ -584,7 +584,6 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
     }
 
     #[cfg(any(
-        feature = "inkplate-mono-dry",
         feature = "inkplate-full-refresh",
         feature = "inkplate-direct-i2s-stop",
     ))]
@@ -597,7 +596,7 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
     /// digital logic power only.
     pub(crate) async fn set_spv(&mut self, high: bool) -> Result<(), PowerError<I2C::Error>> {
         let output_allowed = self.state == PowerState::On
-            || (cfg!(any(feature = "inkplate-mono-dry", feature = "inkplate-direct-i2s-stop"))
+            || (cfg!(feature = "inkplate-direct-i2s-stop")
                 && self.state == PowerState::LogicReady);
         if !output_allowed {
             return Err(PowerError::InvalidState(self.state));
@@ -607,28 +606,6 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
             self.state = PowerState::Faulted;
         }
         result
-    }
-
-    /// Write only SPV using the freshly verified Port 0 output latch.
-    /// The caller exclusively owns the expander and must discard this
-    /// frame-local value before any other power/control operation.
-    /// Never reuse a snapshot across frames or after a failed transaction.
-    pub(crate) async fn set_spv_from_frame_latch(&mut self, latch: &mut u8, high: bool) -> Result<(), PowerError<I2C::Error>> {
-        if self.state != PowerState::On {
-            return Err(PowerError::InvalidState(self.state));
-        }
-        if *latch & (ALL_CONTROL & !SPV) != (ALL_CONTROL & !SPV) {
-            self.state = PowerState::Faulted;
-            return Err(PowerError::PanelControlLost);
-        }
-        let next = (*latch & !SPV) | if high { SPV } else { 0 };
-        match self.write(EXPANDER_ADDR, PCAL_OUTPUT0, &[next]).await {
-            Ok(()) => { *latch = next; Ok(()) }
-            Err(error) => {
-                self.state = PowerState::Faulted;
-                Err(error)
-            }
-        }
     }
 
     /// Shutdown-only recovery of a previously configured expander after
@@ -1266,21 +1243,6 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
             self.capture_partial_power(error).await;
         }
         result
-    }
-
-    /// One diagnostic-only live register snapshot; does not read the
-    /// read-to-clear interrupt registers or change any rail setting.
-    #[cfg(feature = "inkplate-direct-image-powered")]
-    pub(crate) async fn trace_live_pmic(&mut self) -> Result<[u8; 9], PowerError<I2C::Error>> {
-        self.verify_live_rails().await?;
-        let mut values = [0; 9];
-        for (value, reg) in values.iter_mut().zip([
-            PMIC_ENABLE, PMIC_VADJ, PMIC_VCOM1, PMIC_VCOM2,
-            PMIC_UPSEQ0, PMIC_UPSEQ1, PMIC_DWNSEQ0, PMIC_DWNSEQ1, PMIC_PWRGOOD,
-        ]) {
-            *value = self.read(PMIC_ADDR, reg).await?;
-        }
-        Ok(values)
     }
 
     async fn verify_live_rails_inner(

@@ -130,18 +130,6 @@ impl Esp32I2sTx {
         self.send_prepared().await
     }
 
-    #[cfg(feature = "inkplate-mono-dry")]
-    pub(crate) fn stage_packed_inkplate_row(
-        &mut self,
-        packed: &crate::inkplate5v2_bus::PackedMonoRow,
-    ) -> Result<(), I2sTxError> {
-        self.prepare_buffer(|buffer| {
-            let bytes = packed.as_bytes();
-            buffer.get_mut(..bytes.len()).ok_or(PackError::TooLong)?.copy_from_slice(bytes);
-            Ok(bytes.len())
-        })
-    }
-
     fn prepare_with_packer(
         &mut self,
         line: &[u8],
@@ -205,12 +193,11 @@ impl Esp32I2sTx {
     }
 
     /// One immutable uniform frame using the vendor EOF/latch path.
-    #[cfg(any(feature = "inkplate-direct-clear-dry", feature = "inkplate-direct-full-refresh"))]
+    #[cfg(feature = "inkplate-direct-full-refresh")]
     pub(crate) fn send_vendor_uniform_frame<E>(
         &mut self,
         frame_budget: Duration,
-        snapshot: Option<&mut [u32; 24]>,
-        edge: impl FnMut(super::reference_row::VendorEdge) -> Result<(), E>,
+            edge: impl FnMut(super::reference_row::VendorEdge) -> Result<(), E>,
     ) -> Result<(), crate::inkplate5v2_bus::BoardRowStartError<I2sTxError, E>> {
         use crate::inkplate5v2_bus::BoardRowStartError;
         if !core::mem::take(&mut self.prepared) {
@@ -219,7 +206,7 @@ impl Esp32I2sTx {
         let Some(buffer) = self.buffer.as_mut() else {
             return Err(BoardRowStartError::Dma(I2sTxError::Lost));
         };
-        super::reference_row::vendor_uniform_frame(buffer, frame_budget, snapshot, edge)
+        super::reference_row::vendor_uniform_frame(buffer, frame_budget, edge)
     }
 
     fn send_prepared_using<StartError, Error>(

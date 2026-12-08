@@ -65,13 +65,13 @@ impl Capture {
         });
     }
 
-    #[cfg(any(feature = "direct-stop-probe", all(feature = "direct-clear-dry", not(feature = "direct-clear-powered"))))]
+    #[cfg(feature = "direct-stop-probe")]
     pub(super) fn sample(&self) -> [i16; 5] {
         self.stop();
         self.0.each_ref().map(|unit| unit.counter.get())
     }
 
-    #[cfg(any(feature = "direct-stop-probe", all(feature = "direct-clear-dry", not(feature = "direct-clear-powered"))))]
+    #[cfg(feature = "direct-stop-probe")]
     pub(super) fn restart(&self) {
         for unit in &self.0 {
             unit.clear();

@@ -554,31 +554,30 @@ run_test!(
     sync(feature = "blocking", keep_self),
     async(not(feature = "blocking"), keep_self)
 )]
-async fn frame_latch_writes_preserve_all_other_bits_and_fail_closed_body() {
+async fn spv_writes_preserve_all_other_bits_and_fail_closed_body() {
     let mut power = Inkplate5v2Power::new(FakeI2c::new(), FakeDelay::default());
     power.initialize().await.unwrap();
     power.configure_clock_gate().await.unwrap();
     power.enable().await.unwrap();
-    let mut latch = power.verify_live_rails_snapshot().await.unwrap().expander.output_port0;
-    let original = latch;
+    let original = power.verify_live_rails_snapshot().await.unwrap().expander.output_port0;
     let start = power.i2c.events.len();
-    power.set_spv_from_frame_latch(&mut latch, false).await.unwrap();
-    power.set_spv_from_frame_latch(&mut latch, true).await.unwrap();
-    assert_eq!(latch, original);
-    assert_eq!(&power.i2c.events[start..], &[
+    power.set_spv(false).await.unwrap();
+    power.set_spv(true).await.unwrap();
+    let writes: Vec<_> = power.i2c.events[start..].iter()
+        .filter(|event| matches!(event, Event::Write(..))).cloned().collect();
+    assert_eq!(writes.as_slice(), &[
         Event::Write(EXPANDER_ADDR, PCAL_OUTPUT0, vec![original & !SPV]),
         Event::Write(EXPANDER_ADDR, PCAL_OUTPUT0, vec![original | SPV]),
     ]);
     power.verify_live_rails().await.unwrap();
     power.i2c.fail_on_write_attempt = Some(power.i2c.write_attempts + 1);
-    assert_eq!(power.set_spv_from_frame_latch(&mut latch, false).await, Err(PowerError::I2c(FakeError)));
-    assert_eq!(latch, original);
+    assert_eq!(power.set_spv(false).await, Err(PowerError::I2c(FakeError)));
     assert_eq!(power.state(), PowerState::Faulted);
-    assert_eq!(power.set_spv_from_frame_latch(&mut latch, true).await,
+    assert_eq!(power.set_spv(true).await,
         Err(PowerError::InvalidState(PowerState::Faulted)));
 }
-run_test!(frame_latch_writes_preserve_all_other_bits_and_fail_closed,
-    frame_latch_writes_preserve_all_other_bits_and_fail_closed_body);
+run_test!(spv_writes_preserve_all_other_bits_and_fail_closed,
+    spv_writes_preserve_all_other_bits_and_fail_closed_body);
 
 #[maybe_async_cfg::maybe(
     sync(feature = "blocking", keep_self),

@@ -133,17 +133,12 @@ pub(crate) mod reference_row;
 
 #[cfg(all(feature = "inkplate-direct-i2s", any(
     all(feature = "inkplate-full-refresh", not(feature = "inkplate-direct-full-refresh")),
-    feature = "inkplate-mono-refresh",
-    all(feature = "inkplate-bias-diagnostic", not(any(feature = "inkplate-direct-clear-powered", feature = "inkplate-direct-full-refresh"))),
-    all(feature = "inkplate-mono-dry", not(feature = "inkplate-direct-clear-dry")),
+    all(feature = "inkplate-bias-diagnostic", not(feature = "inkplate-direct-full-refresh")),
 )))]
 compile_error!("Direct Inkplate I2S requires an explicit compatible powered or logic-only feature");
 
 #[cfg(all(feature = "esp32", feature = "inkplate-prepared-start", not(feature = "inkplate-direct-i2s")))]
 compile_error!("Patched HAL modes retired; use inkplate-direct-full-refresh or a direct I2S diagnostic.");
-
-#[cfg(all(feature = "inkplate-direct-full-refresh", feature = "inkplate-direct-clear-dry"))]
-compile_error!("Build the direct framebuffer refresh separately from the fixed-image diagnostics");
 
 /// Logic-only PCNT snapshots for the completed direct row: before DMA,
 /// before TX, first observed EOF, after the SPH callback, after DMA stop.

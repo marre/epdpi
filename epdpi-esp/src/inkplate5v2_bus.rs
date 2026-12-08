@@ -51,15 +51,6 @@ pub const INKPLATE5V2_ROW_BYTES: usize = 336;
 /// Physical ED052TC4 gate rows, exactly one row advance per scanline.
 pub const INKPLATE5V2_ROWS: usize = 720;
 
-#[cfg(feature = "inkplate-mono-dry")]
-mod mono_diagnostic;
-#[cfg(feature = "inkplate-mono-dry")]
-pub use mono_diagnostic::{MonoDryTiming, MonoPattern, MonoRowTiming, PackedMonoRow, PhaseTiming};
-#[cfg(any(feature = "inkplate-mono-refresh", feature = "inkplate-direct-clear-powered"))]
-pub use mono_diagnostic::MonoRefreshCheck;
-#[cfg(feature = "inkplate-mono-dry")]
-use mono_diagnostic::profile_now_us;
-
 /// Failure while preparing a row or switching its control pins.
 #[cfg(feature = "inkplate-prepared-start")]
 #[derive(Debug)]
@@ -101,9 +92,6 @@ pub trait Inkplate5v2Dma {
     /// Pack and size DMA data without changing GPIO or starting a transfer.
     /// Must complete *before* asserting SPH.
     fn prepare_vendor_row(&mut self, data: &[u8]) -> Result<(), Self::Error>;
-    /// Stage a previously packed monochrome diagnostic row in the DMA buffer.
-    #[cfg(feature = "inkplate-mono-dry")]
-    fn stage_packed_row(&mut self, row: &PackedMonoRow) -> Result<(), Self::Error>;
     /// Transmit the already prepared row. Returns after DMA completion.
     async fn send_prepared_row(&mut self) -> Result<(), Self::Error>;
 
@@ -169,7 +157,6 @@ pub struct Inkplate5v2Tx {
     // constructor. It receives NoPin placeholders instead.
     pins: [esp_hal::gpio::AnyPin<'static>; 9],
     clock_signal: esp_hal::gpio::OutputSignal,
-    vendor_pad_drive: bool,
     #[cfg(feature = "inkplate-clock-probe")]
     probe_inputs: bool,
     #[cfg(feature = "inkplate-clock-probe")]
@@ -198,28 +185,17 @@ impl Inkplate5v2Tx {
         Self {
             tx: crate::i2s_parallel::Esp32I2sTx::new(parallel, buffer),
             pins,
-            clock_signal: if cfg!(any(feature = "inkplate-direct-clear-powered", feature = "inkplate-direct-full-refresh")) {
+            clock_signal: if cfg!(feature = "inkplate-direct-full-refresh") {
                 esp_hal::gpio::OutputSignal::I2S1O_BCK
             } else {
                 esp_hal::gpio::OutputSignal::I2S1O_WS
             },
-            vendor_pad_drive: false,
             #[cfg(feature = "inkplate-clock-probe")]
             probe_inputs: false,
             #[cfg(feature = "inkplate-clock-probe")]
-            reference_row: cfg!(any(feature = "inkplate-direct-clear-powered", feature = "inkplate-direct-full-refresh")),
+            reference_row: cfg!(feature = "inkplate-direct-full-refresh"),
             armed: false,
         }
-    }
-
-    /// Match Soldered's IO_MUX FUN_DRV=3 setting on the nine I2S
-    /// output pads. Only applies when the board arms the pixel pins;
-    /// does not alter the direct LE/CKV/SPH controls, clock frequency,
-    /// waveform, rail configuration, or high-Z shutdown.
-    #[cfg(feature = "inkplate-direct-image-powered")]
-    pub fn with_vendor_pad_drive(mut self) -> Self {
-        self.vendor_pad_drive = true;
-        self
     }
 
     /// Select Soldered's I2S1 BCK route for a controlled clock comparison.
@@ -258,7 +234,7 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
     type Error = crate::i2s_parallel::I2sTxError;
 
     fn arm_pins(&mut self) -> Result<(), Self::Error> {
-        use esp_hal::gpio::{DriveStrength, Flex, OutputConfig, OutputSignal};
+        use esp_hal::gpio::{Flex, OutputConfig, OutputSignal};
         #[cfg(feature = "inkplate-clock-probe")]
         if self.reference_row {
             crate::i2s_parallel::reference_row::configure();
@@ -272,11 +248,7 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
             OutputSignal::I2S1O_DATA_6, OutputSignal::I2S1O_DATA_7,
             self.clock_signal,
         ];
-        let output_config = if self.vendor_pad_drive {
-            OutputConfig::default().with_drive_strength(DriveStrength::_40mA)
-        } else {
-            OutputConfig::default()
-        };
+        let output_config = OutputConfig::default();
         for (pin, signal) in self.pins.iter_mut().zip(signals) {
             let mut gpio = Flex::new(pin.reborrow());
             gpio.set_low();
@@ -352,14 +324,6 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
         self.tx.prepare_inkplate5v2_scanline(data)
     }
 
-    #[cfg(feature = "inkplate-mono-dry")]
-    fn stage_packed_row(&mut self, row: &PackedMonoRow) -> Result<(), Self::Error> {
-        if !self.armed {
-            return Err(Self::Error::Unprepared);
-        }
-        self.tx.stage_packed_inkplate_row(row)
-    }
-
     async fn send_prepared_row(&mut self) -> Result<(), Self::Error> {
         if !self.armed {
             return Err(Self::Error::Unprepared);
@@ -408,7 +372,6 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
         self.prepare_vendor_row(row).map_err(BoardRowStartError::Dma)?;
         self.tx.send_vendor_uniform_frame(
             esp_hal::time::Duration::from_micros(budget_us),
-            None,
             |event| edge(match event {
                 VendorEdge::Start => RepeatedFrameEdge::Start,
                 VendorEdge::Eof => RepeatedFrameEdge::Eof,
@@ -449,7 +412,7 @@ pub enum Inkplate5v2BusError<I2C, GPIO, DMA> {
     #[cfg(feature = "inkplate-full-refresh")]
     AlreadyPowered,
     /// The diagnostic or full refresh exceeded its time budget.
-    #[cfg(any(feature = "inkplate-mono-refresh", feature = "inkplate-full-refresh", feature = "inkplate-direct-clear-powered"))]
+    #[cfg(feature = "inkplate-full-refresh")]
     ScanTimedOut,
     /// Physical driver enable is locked pending hardware validation.
     HardwareNotValidated,
@@ -507,12 +470,6 @@ pub struct Inkplate5v2Bus<TX, I2C, DELAY, P> {
     full_refresh_timing: FullRefreshTiming,
     #[cfg(any(feature = "inkplate-full-refresh", feature = "inkplate-clock-probe"))]
     release_sph_on_eof: bool,
-    #[cfg(feature = "inkplate-mono-dry")]
-    mono_row_timing: MonoRowTiming,
-    #[cfg(feature = "inkplate-mono-dry")]
-    mono_row_stamps: [u64; 5],
-    #[cfg(feature = "inkplate-mono-dry")]
-    diagnostic_uninstrumented: bool,
 }
 
 impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
@@ -542,12 +499,6 @@ impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
             full_refresh_timing: FullRefreshTiming::default(),
             #[cfg(any(feature = "inkplate-full-refresh", feature = "inkplate-clock-probe"))]
             release_sph_on_eof: false,
-            #[cfg(feature = "inkplate-mono-dry")]
-            mono_row_timing: MonoRowTiming::default(),
-            #[cfg(feature = "inkplate-mono-dry")]
-            mono_row_stamps: [0; 5],
-            #[cfg(feature = "inkplate-mono-dry")]
-            diagnostic_uninstrumented: false,
         }
     }
 
@@ -578,15 +529,6 @@ impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
         self
     }
 
-    #[cfg(feature = "inkplate-mono-dry")]
-    fn profile_diagnostic_rows(&self) -> bool {
-        if self.diagnostic_uninstrumented { return false; }
-        #[cfg(feature = "inkplate-full-refresh")]
-        { self.scan_deadline_us.is_none() }
-        #[cfg(not(feature = "inkplate-full-refresh"))]
-        { true }
-    }
-
     /// Access the PMIC / expander for read-only inspection.
     pub fn power(&mut self) -> &mut Inkplate5v2Power<I2C, DELAY> {
         &mut self.power
@@ -604,8 +546,6 @@ impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
 struct Signals<'a, I2C, DELAY, P> {
     power: &'a mut Inkplate5v2Power<I2C, DELAY>,
     pins: &'a mut Inkplate5v2DirectPins<P>,
-    // Only the explicit cached-SPV diagnostic supplies a fresh latch.
-    frame_latch: Option<u8>,
 }
 
 #[allow(async_fn_in_trait)]
@@ -634,12 +574,7 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin> Inkplate5v2Signals
         if high { pin.set_high() } else { pin.set_low() }.map_err(Inkplate5v2BusError::Gpio)
     }
     async fn set_spv(&mut self, high: bool) -> Result<(), Self::Error> {
-        let result = if let Some(latch) = self.frame_latch.as_mut() {
-            self.power.set_spv_from_frame_latch(latch, high).await
-        } else {
-            self.power.set_spv(high).await
-        };
-        result.map_err(Inkplate5v2BusError::Power)
+        self.power.set_spv(high).await.map_err(Inkplate5v2BusError::Power)
     }
     fn busy_wait_us(&mut self, us: u32) {
         #[cfg(feature = "esp32")]
@@ -703,7 +638,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         self.pins.ckv.arm_output(false).map_err(Inkplate5v2BusError::Gpio)?;
         self.pins.sph.arm_output(false).map_err(Inkplate5v2BusError::Gpio)?;
         {
-            let mut s = Signals { power: &mut self.power, pins: &mut self.pins, frame_latch: None };
+            let mut s = Signals { power: &mut self.power, pins: &mut self.pins };
             timing::idle_before_power(&mut s).await.map_err(|e| match e {
                 Inkplate5v2BusError::Power(e) => Inkplate5v2BusError::Power(e),
                 Inkplate5v2BusError::Gpio(e) => Inkplate5v2BusError::Gpio(e),
@@ -878,7 +813,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         self.pins.sph.set_high().map_err(Inkplate5v2BusError::Gpio)
     }
 
-    #[cfg(any(feature = "inkplate-mono-refresh", feature = "inkplate-full-refresh", feature = "inkplate-direct-clear-powered"))]
+    #[cfg(feature = "inkplate-full-refresh")]
     async fn prepare_powered_refresh(&mut self) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
         self.prepare_logic_row_diagnostic().await?;
         self.power.prepare_bias_power_good().await.map_err(Inkplate5v2BusError::Power)?;
@@ -1073,16 +1008,10 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     async fn start_frame_inner(&mut self)
         -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error>
     {
-        self.start_frame_with_latch(None).await
-    }
-
-    async fn start_frame_with_latch(&mut self, frame_latch: Option<u8>)
-        -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error>
-    {
         if self.frame_open || self.row_pending {
             return Err(Inkplate5v2BusError::Faulted);
         }
-        let mut s = Signals { power: &mut self.power, pins: &mut self.pins, frame_latch };
+        let mut s = Signals { power: &mut self.power, pins: &mut self.pins };
         timing::frame_start(&mut s).await.map_err(Self::signal_error)?;
         self.frame_open = true;
         self.completed_rows = 0;
@@ -1122,13 +1051,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         stage: impl FnOnce(&mut TX) -> Result<(), TX::Error>,
     ) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
         // Fill and size the DMA buffer while SPH is still high.
-        #[cfg(feature = "inkplate-mono-dry")]
-        let profile = self.profile_diagnostic_rows();
-        #[cfg(feature = "inkplate-mono-dry")]
-        let stage_start = if profile { profile_now_us() } else { 0 };
         stage(&mut self.tx).map_err(Inkplate5v2BusError::Dma)?;
-        #[cfg(feature = "inkplate-mono-dry")]
-        let priming_start = if profile { profile_now_us() } else { 0 };
         #[cfg(any(feature = "inkplate-full-refresh", feature = "inkplate-clock-probe"))]
         let release_on_eof = self.release_sph_on_eof;
         #[cfg(all(
@@ -1137,7 +1060,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         ))]
         let release_on_eof = false;
         #[cfg(not(feature = "inkplate-prepared-start"))]
-        let mut signals = Signals { power: &mut self.power, pins: &mut self.pins, frame_latch: None };
+        let mut signals = Signals { power: &mut self.power, pins: &mut self.pins };
         #[cfg(not(feature = "inkplate-prepared-start"))]
         {
             timing::row_start(&mut signals).await.map_err(Self::signal_error)?;
@@ -1146,30 +1069,16 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         #[cfg(feature = "inkplate-prepared-start")]
         {
             // These synchronous callbacks borrow the controls sequentially.
-            let signals = core::cell::RefCell::new(Signals { power: &mut self.power, pins: &mut self.pins, frame_latch: None });
-            #[cfg(feature = "inkplate-mono-dry")]
-            let (mut before_tx, mut idle) = (0, 0);
+            let signals = core::cell::RefCell::new(Signals { power: &mut self.power, pins: &mut self.pins });
             let result = self.tx.send_prepared_with_start(
                 || {
-                    #[cfg(feature = "inkplate-mono-dry")]
-                    if profile { before_tx = profile_now_us(); }
                     timing::row_start(&mut *signals.borrow_mut())
                 },
                 release_on_eof.then_some(|| signals.borrow_mut().set_sph(true)),
-                || {
-                    #[cfg(feature = "inkplate-mono-dry")]
-                    if profile { idle = profile_now_us(); }
-                },
+                || {},
             );
             match result {
-                Ok(()) => {
-                    #[cfg(feature = "inkplate-mono-dry")]
-                    if profile {
-                        let reclaimed = profile_now_us();
-                        self.mono_row_stamps = [stage_start, priming_start, before_tx, idle, reclaimed];
-                    }
-                    Ok(())
-                }
+                Ok(()) => Ok(()),
                 Err(BoardRowStartError::Dma(error)) => Err(Inkplate5v2BusError::Dma(error)),
                 Err(BoardRowStartError::Control(error)) => Err(Self::signal_error(error)),
             }
@@ -1177,7 +1086,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     }
 
     async fn latch_row(&mut self) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
-        let mut s = Signals { power: &mut self.power, pins: &mut self.pins, frame_latch: None };
+        let mut s = Signals { power: &mut self.power, pins: &mut self.pins };
         timing::row_end(&mut s).await.map_err(Self::signal_error)
     }
 
@@ -1187,19 +1096,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         if !self.frame_open || !self.row_pending {
             return Err(Inkplate5v2BusError::Faulted);
         }
-        #[cfg(feature = "inkplate-mono-dry")]
-        let profile = self.profile_diagnostic_rows();
-        #[cfg(feature = "inkplate-mono-dry")]
-        let latch_start = if profile { profile_now_us() } else { 0 };
         self.latch_row().await?;
-        #[cfg(feature = "inkplate-mono-dry")]
-        if profile {
-            self.mono_row_timing.record_row(
-                self.mono_row_stamps,
-                latch_start,
-                profile_now_us(),
-            );
-        }
         self.row_pending = false;
         self.completed_rows += 1;
         Ok(())
@@ -1217,7 +1114,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                 actual: self.completed_rows,
             });
         }
-        let mut s = Signals { power: &mut self.power, pins: &mut self.pins, frame_latch: None };
+        let mut s = Signals { power: &mut self.power, pins: &mut self.pins };
         timing::frame_end(&mut s).await;
         self.frame_open = false;
         Ok(())
@@ -1294,7 +1191,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
 
         let mut completed = 0usize;
         let mut signals = Signals {
-            power: &mut self.power, pins: &mut self.pins, frame_latch: None,
+            power: &mut self.power, pins: &mut self.pins,
         };
         let result = self.tx.try_send_repeated_frame(data, budget_us, |edge| {
             match edge {

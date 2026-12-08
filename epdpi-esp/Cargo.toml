@@ -45,15 +45,6 @@ inkplate-direct-i2s = ["inkplate-clock-probe"]
 inkplate-direct-i2s-fast = ["inkplate-direct-i2s"]
 # Logic-only A/B test of automatic transmitter stop after the FIFO drains.
 inkplate-direct-i2s-stop = ["inkplate-direct-i2s-fast"]
-# Full clear waveform without panel bias or PCNT/row timing instrumentation.
-inkplate-direct-clear-dry = ["inkplate-direct-i2s-stop", "inkplate-mono-dry"]
-# Explicit one-shot clear only; the general powered display API stays locked.
-inkplate-direct-clear-powered = ["inkplate-direct-clear-dry", "inkplate-bias-diagnostic"]
-# Fixed eight-shade images only; general EpdParallelBus power remains locked.
-inkplate-direct-image-powered = ["inkplate-direct-clear-powered"]
-inkplate-mono-dry = ["inkplate-prepared-start"]
-# Legacy host-only fixed-image comparison tests.
-inkplate-mono-refresh = ["inkplate-mono-dry", "inkplate-bias-diagnostic"]
 # Shared full-refresh state machine, hardware uses inkplate-direct-full-refresh.
 inkplate-full-refresh = ["inkplate-prepared-start", "inkplate-bias-diagnostic"]
 # Opt-in public framebuffer refresh using the validated BCK/EOF/auto-stop

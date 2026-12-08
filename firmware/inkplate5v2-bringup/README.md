@@ -609,6 +609,41 @@ individual substage durations as identical. No drive sequence or
 configuration changes. The original bitmap-clean fallback is intact.
 The new trace may perturb timing; record appearance and full log.
 
+### Matched live PMIC, distinct timing
+
+The comparative traces on 7224989 read identical live PMIC bytes:
+3F 03 FC 00 E4 55 1B E0 FA (configured VCOM -2520 mV, not
+a physical measurement). Vendor gate start about 802 us, frame
+about 17,502 us, gap usually 0–1 us; Rust gate start about
+1,656 us, frame about 23,906 us, gap about 6,135 us. The vendor
+frame 48 gap of 509,158 us includes nine grayscale drawing frames
+and is not a cleaning-to-cleaning gap. The vendor and Rust row
+trace timestamp boundaries are not identical, but successive
+starts differ by about 24–25 us versus 35–36 us.
+
+Two separate diagnostic variants test measured differences:
+
+* `ARM VENDOR CACHED SPV` in the Rust direct-image-powered build
+  uses the already verified Port 0 output latch for only the two
+  SPV writes in frame_start. No extra reads while CKV is high.
+  It preserves every other latch bit, discards the value before
+  the next frame and faults on a failed write. All existing rail
+  checks between frames, latch guards and timeouts are retained.
+  Host tests exercise two writes, unchanged other bits and failure
+  lockout. No electrical setting or waveform change.
+* `ARM VENDOR GAP GRAY` in the separate instrumented Soldered
+  artifact inserts 6,135 us before cleaning frames 1–47, leaving
+  the original drawing and final skip alone. This is a one-shot
+  timing perturbation, not a production setting. Regular vendor
+  gray and mono commands are unchanged.
+
+Run only after CI and review. For the vendor gap test, start with
+visible artwork and compare the white band and overall contrast
+with the ordinary instrumented vendor result. For the Rust cached
+SPV clear, start from a known visible image, report the trace and
+whether ghosting remains. Do not remove rail checks based on
+timing alone. Stop on failure or unverified shutdown.
+
 ### One-row GPIO pulse probe
 
 Build with `bash build-prepared-row-check.sh clock-probe` and flash

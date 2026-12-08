@@ -609,6 +609,28 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
         result
     }
 
+    /// Write only SPV using the freshly verified Port 0 output latch.
+    /// The caller exclusively owns the expander and must discard this
+    /// frame-local value before any other power/control operation.
+    /// Never reuse a snapshot across frames or after a failed transaction.
+    pub(crate) async fn set_spv_from_frame_latch(&mut self, latch: &mut u8, high: bool) -> Result<(), PowerError<I2C::Error>> {
+        if self.state != PowerState::On {
+            return Err(PowerError::InvalidState(self.state));
+        }
+        if *latch & (ALL_CONTROL & !SPV) != (ALL_CONTROL & !SPV) {
+            self.state = PowerState::Faulted;
+            return Err(PowerError::PanelControlLost);
+        }
+        let next = (*latch & !SPV) | if high { SPV } else { 0 };
+        match self.write(EXPANDER_ADDR, PCAL_OUTPUT0, &[next]).await {
+            Ok(()) => { *latch = next; Ok(()) }
+            Err(error) => {
+                self.state = PowerState::Faulted;
+                Err(error)
+            }
+        }
+    }
+
     /// Shutdown-only recovery of a previously configured expander after
     /// MCU reset. Call before any scan GPIO/I2S configuration, and only
     /// with exclusive board ownership. Does not enable or rearm anything.
@@ -1229,6 +1251,12 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
     /// before a new frame is clocked. Cached `PowerState::On` alone does
     /// not prove rails remained good following an earlier frame.
     pub(crate) async fn verify_live_rails(&mut self) -> Result<(), PowerError<I2C::Error>> {
+        self.verify_live_rails_snapshot().await.map(|_| ())
+    }
+
+    /// The same full safety check, retaining its fresh expander output
+    /// readback for the immediately following frame start.
+    pub(crate) async fn verify_live_rails_snapshot(&mut self) -> Result<PanelBiasSnapshot, PowerError<I2C::Error>> {
         if self.state != PowerState::On {
             return Err(PowerError::InvalidState(self.state));
         }
@@ -1237,7 +1265,7 @@ impl<I2C: I2c, DELAY: PowerDelay> Inkplate5v2Power<I2C, DELAY> {
             self.state = PowerState::Faulted;
             self.capture_partial_power(error).await;
         }
-        result.map(|_| ())
+        result
     }
 
     /// One diagnostic-only live register snapshot; does not read the
@@ -2073,6 +2101,36 @@ mod tests {
         live_rails_check_accepts_healthy_supply_and_rejects_a_dropped_gate,
         live_rails_check_accepts_healthy_supply_and_rejects_a_dropped_gate_body
     );
+
+    #[maybe_async_cfg::maybe(
+        sync(feature = "blocking", keep_self),
+        async(not(feature = "blocking"), keep_self)
+    )]
+    async fn frame_latch_writes_preserve_all_other_bits_and_fail_closed_body() {
+        let mut power = Inkplate5v2Power::new(FakeI2c::new(), FakeDelay::default());
+        power.initialize().await.unwrap();
+        power.configure_clock_gate().await.unwrap();
+        power.enable().await.unwrap();
+        let mut latch = power.verify_live_rails_snapshot().await.unwrap().expander.output_port0;
+        let original = latch;
+        let start = power.i2c.events.len();
+        power.set_spv_from_frame_latch(&mut latch, false).await.unwrap();
+        power.set_spv_from_frame_latch(&mut latch, true).await.unwrap();
+        assert_eq!(latch, original);
+        assert_eq!(&power.i2c.events[start..], &[
+            Event::Write(EXPANDER_ADDR, PCAL_OUTPUT0, vec![original & !SPV]),
+            Event::Write(EXPANDER_ADDR, PCAL_OUTPUT0, vec![original | SPV]),
+        ]);
+        power.verify_live_rails().await.unwrap();
+        power.i2c.fail_on_write_attempt = Some(power.i2c.write_attempts + 1);
+        assert_eq!(power.set_spv_from_frame_latch(&mut latch, false).await, Err(PowerError::I2c(FakeError)));
+        assert_eq!(latch, original);
+        assert_eq!(power.state(), PowerState::Faulted);
+        assert_eq!(power.set_spv_from_frame_latch(&mut latch, true).await,
+            Err(PowerError::InvalidState(PowerState::Faulted)));
+    }
+    run_test!(frame_latch_writes_preserve_all_other_bits_and_fail_closed,
+        frame_latch_writes_preserve_all_other_bits_and_fail_closed_body);
 
     #[maybe_async_cfg::maybe(
         sync(feature = "blocking", keep_self),

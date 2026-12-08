@@ -83,3 +83,12 @@ include the 230 us settle. Row times are relative to frame start; vendor
 send-return includes link stop. Only four rows of each of the first two
 clean frames are timed. No waveform, pin, PMIC setting or delay changes
 are intentionally made, but instrumentation itself adds overhead.
+
+The instrumented artifact also accepts `ARM VENDOR GAP GRAY`.
+This explicitly selects a single 6,135 us delay between consecutive
+cleaning frames (before frames 1–47), modeling the Rust trace gap.
+Drawing and the post-drawing skip are unchanged. Compare the white
+band and residual artwork against the normal `ARM VENDOR GRAY`
+result. No continuous refresh, voltage or waveform code changes.
+This test intentionally perturbs timing; the stock artifact remains
+unchanged.

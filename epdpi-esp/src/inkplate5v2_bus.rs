@@ -551,6 +551,8 @@ impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {
 struct Signals<'a, I2C, DELAY, P> {
     power: &'a mut Inkplate5v2Power<I2C, DELAY>,
     pins: &'a mut Inkplate5v2DirectPins<P>,
+    // Only the explicit cached-SPV diagnostic supplies a fresh latch.
+    frame_latch: Option<u8>,
 }
 
 #[allow(async_fn_in_trait)]
@@ -579,7 +581,12 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin> Inkplate5v2Signals
         if high { pin.set_high() } else { pin.set_low() }.map_err(Inkplate5v2BusError::Gpio)
     }
     async fn set_spv(&mut self, high: bool) -> Result<(), Self::Error> {
-        self.power.set_spv(high).await.map_err(Inkplate5v2BusError::Power)
+        let result = if let Some(latch) = self.frame_latch.as_mut() {
+            self.power.set_spv_from_frame_latch(latch, high).await
+        } else {
+            self.power.set_spv(high).await
+        };
+        result.map_err(Inkplate5v2BusError::Power)
     }
     fn busy_wait_us(&mut self, us: u32) {
         #[cfg(feature = "esp32")]
@@ -643,7 +650,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         self.pins.ckv.arm_output(false).map_err(Inkplate5v2BusError::Gpio)?;
         self.pins.sph.arm_output(false).map_err(Inkplate5v2BusError::Gpio)?;
         {
-            let mut s = Signals { power: &mut self.power, pins: &mut self.pins };
+            let mut s = Signals { power: &mut self.power, pins: &mut self.pins, frame_latch: None };
             timing::idle_before_power(&mut s).await.map_err(|e| match e {
                 Inkplate5v2BusError::Power(e) => Inkplate5v2BusError::Power(e),
                 Inkplate5v2BusError::Gpio(e) => Inkplate5v2BusError::Gpio(e),
@@ -1013,10 +1020,16 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     async fn start_frame_inner(&mut self)
         -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error>
     {
+        self.start_frame_with_latch(None).await
+    }
+
+    async fn start_frame_with_latch(&mut self, frame_latch: Option<u8>)
+        -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error>
+    {
         if self.frame_open || self.row_pending {
             return Err(Inkplate5v2BusError::Faulted);
         }
-        let mut s = Signals { power: &mut self.power, pins: &mut self.pins };
+        let mut s = Signals { power: &mut self.power, pins: &mut self.pins, frame_latch };
         timing::frame_start(&mut s).await.map_err(Self::signal_error)?;
         self.frame_open = true;
         self.completed_rows = 0;
@@ -1071,7 +1084,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         ))]
         let release_on_eof = false;
         #[cfg(not(feature = "inkplate-prepared-start"))]
-        let mut signals = Signals { power: &mut self.power, pins: &mut self.pins };
+        let mut signals = Signals { power: &mut self.power, pins: &mut self.pins, frame_latch: None };
         #[cfg(not(feature = "inkplate-prepared-start"))]
         {
             timing::row_start(&mut signals).await.map_err(Self::signal_error)?;
@@ -1080,7 +1093,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         #[cfg(feature = "inkplate-prepared-start")]
         {
             // These synchronous callbacks borrow the controls sequentially.
-            let signals = core::cell::RefCell::new(Signals { power: &mut self.power, pins: &mut self.pins });
+            let signals = core::cell::RefCell::new(Signals { power: &mut self.power, pins: &mut self.pins, frame_latch: None });
             #[cfg(feature = "inkplate-mono-dry")]
             let (mut before_tx, mut idle) = (0, 0);
             let result = self.tx.send_prepared_with_start(
@@ -1111,7 +1124,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     }
 
     async fn latch_row(&mut self) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
-        let mut s = Signals { power: &mut self.power, pins: &mut self.pins };
+        let mut s = Signals { power: &mut self.power, pins: &mut self.pins, frame_latch: None };
         timing::row_end(&mut s).await.map_err(Self::signal_error)
     }
 
@@ -1151,7 +1164,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                 actual: self.completed_rows,
             });
         }
-        let mut s = Signals { power: &mut self.power, pins: &mut self.pins };
+        let mut s = Signals { power: &mut self.power, pins: &mut self.pins, frame_latch: None };
         timing::frame_end(&mut s).await;
         self.frame_open = false;
         Ok(())

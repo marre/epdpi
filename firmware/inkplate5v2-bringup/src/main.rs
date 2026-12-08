@@ -476,13 +476,14 @@ fn main() -> ! {
 
         #[cfg(feature = "direct-image-powered")]
         #[derive(Clone, Copy, Debug)]
-        enum DirectImage { Clear, Grayscale, Christmas, Bands, BandsPaced, MonoBands, MonoDrive, BandsBitmap, BandsBitmapClean, VendorClear, VendorTrace }
+        enum DirectImage { Clear, Grayscale, Christmas, Bands, BandsPaced, MonoBands, MonoDrive, BandsBitmap, BandsBitmapClean, VendorClear, VendorTrace, VendorCachedSpv }
         #[cfg(feature = "direct-image-powered")]
         let direct_image = {
             let commands = [
                 ("ARM DIRECT CLEAR POWERED", DirectImage::Clear),
                 ("ARM VENDOR CLEAR POWERED", DirectImage::VendorClear),
                 ("ARM VENDOR TRACE POWERED", DirectImage::VendorTrace),
+                ("ARM VENDOR CACHED SPV", DirectImage::VendorCachedSpv),
                 ("ARM DIRECT GRAYSCALE", DirectImage::Grayscale),
                 ("ARM DIRECT CHRISTMAS", DirectImage::Christmas),
                 ("ARM DIRECT BANDS", DirectImage::Bands),
@@ -854,6 +855,7 @@ fn main() -> ! {
                     DirectImage::Clear => bus.check_direct_clear_powered(),
                     DirectImage::VendorClear => bus.check_vendor_clear_powered(),
                     DirectImage::VendorTrace => bus.check_vendor_clear_trace(),
+                    DirectImage::VendorCachedSpv => bus.check_vendor_clear_cached_spv(),
                 };
                 (check.scan, check.shutdown)
             };
@@ -908,7 +910,7 @@ fn main() -> ! {
                 || bus.power().pmic_fault_snapshot().awake_off_verified;
             #[cfg(feature = "direct-image-powered")]
             let expected_passes = match direct_image {
-                DirectImage::Clear | DirectImage::VendorClear | DirectImage::VendorTrace => 49,
+                DirectImage::Clear | DirectImage::VendorClear | DirectImage::VendorTrace | DirectImage::VendorCachedSpv => 49,
                 DirectImage::MonoBands | DirectImage::MonoDrive => 53,
                 _ => 58,
             };
@@ -967,7 +969,7 @@ fn main() -> ! {
                     let (kind, status) = (
                         match direct_image {
                             DirectImage::Clear => "direct clear powered",
-                            DirectImage::VendorClear | DirectImage::VendorTrace => "guarded vendor clear powered",
+                            DirectImage::VendorClear | DirectImage::VendorTrace | DirectImage::VendorCachedSpv => "guarded vendor clear powered",
                             DirectImage::MonoBands | DirectImage::MonoDrive => "direct monochrome bands powered",
                             _ => "direct grayscale powered",
                         },

@@ -572,7 +572,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                     // point where image conversion normally runs. The
                     // preceding row has drained and been latched.
                     if y != 0 && pattern == MonoPattern::ShadeBandsPaced && matches!(pass, Pass::Gray { .. }) {
-                        let mut signals = super::Signals { power: &mut self.power, pins: &mut self.pins };
+                        let mut signals = super::Signals { power: &mut self.power, pins: &mut self.pins, frame_latch: None };
                         super::Inkplate5v2Signals::busy_wait_us(&mut signals, 45);
                     }
                     #[cfg(any(feature = "inkplate-mono-refresh", feature = "inkplate-direct-clear-powered"))]
@@ -654,7 +654,7 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             return Err(Inkplate5v2BusError::Faulted);
         }
         self.diagnostic_uninstrumented = true;
-        let result = self.prepare_logic_row_diagnostic().and_then(|()| self.scan_vendor_clear(false, guarded, None, begin_capture, sample_row));
+        let result = self.prepare_logic_row_diagnostic().and_then(|()| self.scan_vendor_clear(false, guarded, false, None, begin_capture, sample_row));
         let shutdown = self.shutdown_panel();
         self.faulted = true;
         shutdown.and(result)
@@ -665,17 +665,24 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     /// waveforms or unguarded powered row timing.
     #[cfg(feature = "inkplate-direct-image-powered")]
     pub fn check_vendor_clear_powered(&mut self) -> MonoRefreshCheck<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
-        self.run_vendor_clear_powered(false)
+        self.run_vendor_clear_powered(false, false)
     }
 
     /// Same guarded clear, with explicit CPU timing and live PMIC readbacks.
     #[cfg(feature = "inkplate-direct-image-powered")]
     pub fn check_vendor_clear_trace(&mut self) -> MonoRefreshCheck<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
-        self.run_vendor_clear_powered(true)
+        self.run_vendor_clear_powered(true, false)
+    }
+
+    /// Same guarded trace; use the full between-frame verification's
+    /// fresh output latch for the two SPV writes, without extra reads.
+    #[cfg(feature = "inkplate-direct-image-powered")]
+    pub fn check_vendor_clear_cached_spv(&mut self) -> MonoRefreshCheck<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
+        self.run_vendor_clear_powered(true, true)
     }
 
     #[cfg(feature = "inkplate-direct-image-powered")]
-    fn run_vendor_clear_powered(&mut self, trace: bool) -> MonoRefreshCheck<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
+    fn run_vendor_clear_powered(&mut self, trace: bool, cached_spv: bool) -> MonoRefreshCheck<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
         if self.faulted {
             return MonoRefreshCheck {
                 scan: Err(Inkplate5v2BusError::Faulted),
@@ -693,7 +700,7 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             } else {
                 None
             };
-            self.scan_vendor_clear(true, true, evidence, || {}, || {})
+            self.scan_vendor_clear(true, true, cached_spv, evidence, || {}, || {})
         });
         let shutdown = if self.power.state() == super::PowerState::Uninitialized {
             Ok(())
@@ -708,6 +715,7 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         &mut self,
         powered: bool,
         guarded: bool,
+        cached_spv: bool,
         trace: Option<VendorClearTrace>,
         mut begin_capture: impl FnMut(),
         mut sample_row: impl FnMut(),
@@ -715,7 +723,7 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         use crate::i2s_parallel::reference_row::VendorEdge;
         use super::BoardRowStartError;
         // Never allow the unguarded experiment to run with bias.
-        if powered && !guarded {
+        if (powered && !guarded) || (cached_spv && !powered) {
             return Err(Inkplate5v2BusError::Faulted);
         }
         let started = self.power.now_us();
@@ -736,7 +744,13 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             let row = PackedMonoRow::new(&pass.row(MonoPattern::Checkerboard, 0))
                 .map_err(|_| Inkplate5v2BusError::RowLength)?;
             for _ in 0..repeat {
-                self.verify_mono_power(powered)?;
+                let frame_latch = if cached_spv {
+                    Some(self.power.verify_live_rails_snapshot()
+                        .map_err(Inkplate5v2BusError::Power)?.expander.output_port0)
+                } else {
+                    self.verify_mono_power(powered)?;
+                    None
+                };
                 let start = self.power.now_us();
                 // Bound the entire immutable frame as well as each DMA row.
                 // Powered builds additionally retain the 4 s scan budget.
@@ -744,7 +758,7 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                 // One copy/descriptor per frame, not per physical row.
                 self.tx.stage_packed_row(&row).map_err(Inkplate5v2BusError::Dma)?;
                 let gate_start = self.power.now_us();
-                self.start_frame_inner()?;
+                self.start_frame_with_latch(frame_latch)?;
                 let gate_end = self.power.now_us();
                 let mut trace_row = 0usize;
                 let frame = timing.passes;

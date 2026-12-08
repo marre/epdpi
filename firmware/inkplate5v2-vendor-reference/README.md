@@ -108,3 +108,10 @@ Run from an existing grayscale ramp; use ordinary ARM VENDOR GRAY
 on a separate boot to restore the ramp before a second clear test.
 Capture optical appearance and the trace. The vendor API does not
 certify shutdown and MCU timing traces are not electrical measurements.
+
+The trace artifact also prints eight I2S configuration words,
+twelve GPIO matrix output selections, the first DMA descriptor
+control word and three row data words before the first AA frame.
+This adds no register writes or waveform changes. Use ARM VENDOR
+CLEAR to compare with the Rust bias-off register snapshot. The
+stock reference remains unchanged.

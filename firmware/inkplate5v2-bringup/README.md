@@ -670,6 +670,34 @@ No new Rust powered test is needed until the vendor controls
 clarify whether the same sequence and guards suffice. Previous
 working Rust bitmap path remains unchanged.
 
+### Clear-only controls passed; compare the actual TX configuration
+
+Hardware ffeb29b: vendor CLEAR and GUARDED CLEAR both produced
+a super-white, clear screen. The exact 49-frame sequence works
+without drawing; the three nominal 1 us latch delays alone do
+not prevent cleaning. Vendor baseline frame about 17,572 us,
+guarded about 19,925 us. Live PMIC bytes still identical.
+
+The low-level source comparison exposes a remaining discrepancy:
+Soldered explicitly sets lldesc.sosf=1, while HAL's TX prepare
+sets owner and EOF but does not explicitly set that bit. Also
+compare actual GPIO matrix selections, inversion/output-enable
+fields, I2S configuration and row padding rather than assume
+the source-level profile matches. The new read-only snapshots
+capture eight I2S configuration registers, twelve GPIO matrix
+output registers, the first descriptor word and three row data
+words for the initial AA frame before TX. No changes to the
+descriptor or signal configuration. Dynamic register bits and
+slightly different capture boundaries need interpretation.
+
+Rust: build direct-clear-dry, arm ARM VENDOR REGISTER DRY.
+No PCNT sampling or HV. Existing powered trace commands also
+include this snapshot if explicitly run, but no new powered Rust
+test is needed. Vendor: use the updated trace artifact and
+ARM VENDOR CLEAR once from a visible ramp. Print only after
+the refresh. No waveform or rail changes. Compare the three
+TRACE register/data lines and optical result after CI/review.
+
 ### One-row GPIO pulse probe
 
 Build with `bash build-prepared-row-check.sh clock-probe` and flash

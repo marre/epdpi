@@ -25,6 +25,7 @@ CleanFrameTrace clean_trace[49] = {};
 unsigned clean_frames = 0;
 uint32_t clean_rows[2][4][3] = {};
 uint8_t live_regs[9] = {};
+uint32_t tx_registers[24] = {};
 bool gap_mode = false;
 bool clear_only = false;
 bool guard_latch = false;
@@ -44,6 +45,18 @@ void inkplate_print_clean_trace()
                   unsigned(live_valid));
     for (auto v : live_regs) Serial.printf(" %02X", unsigned(v));
     Serial.println();
+    const char *labels[] = {
+        "TRACE I2S CONF CONF2 SAMPLE_RATE CLKM FIFO CONF1 CHAN TIMING:",
+        "TRACE GPIO MATRIX pins [0,4,5,18,19,23,25,26,27,2,32,33]:",
+        "TRACE DMA control, first word, last pixel word, last padding word:"
+    };
+    const unsigned boundaries[] = {0, 8, 20, 24};
+    for (unsigned group = 0; group < 3; ++group) {
+        Serial.print(labels[group]);
+        for (unsigned i = boundaries[group]; i < boundaries[group+1]; ++i)
+            Serial.printf(" %08lX", (unsigned long)tx_registers[i]);
+        Serial.println();
+    }
     Serial.printf("TRACE clean frames=%u; fields code,gate_us,frame_us,gap_us\n", clean_frames);
     for (unsigned i = 0; i < clean_frames; ++i) {
         const auto &f = clean_trace[i];
@@ -84,6 +97,29 @@ source = once(source, "    // Send everything to the display. There are 9 wavefo
 start = source.index("void EPDDriver::clean(uint8_t c, uint8_t rep)")
 end = source.index("void EPDDriver::hscan_start", start)
 clean = source[start:end]
+clean = once(clean, "    _dmaI2SDesc->offset = 0;", """    _dmaI2SDesc->offset = 0;
+    // Before the first frame and first link start, just as on Rust.
+    if (clean_frames == 0) {
+        tx_registers[0] = myI2S->conf.val;
+        tx_registers[1] = myI2S->conf2.val;
+        tx_registers[2] = myI2S->sample_rate_conf.val;
+        tx_registers[3] = myI2S->clkm_conf.val;
+        tx_registers[4] = myI2S->fifo_conf.val;
+        tx_registers[5] = myI2S->conf1.val;
+        tx_registers[6] = myI2S->conf_chan.val;
+        tx_registers[7] = myI2S->timing.val;
+        const unsigned pins[] = {0,4,5,18,19,23,25,26,27,2,32,33};
+        for (unsigned i = 0; i < 12; ++i)
+            tx_registers[8+i] = GPIO.func_out_sel_cfg[pins[i]].val;
+        tx_registers[20] = *reinterpret_cast<volatile uint32_t *>(_dmaI2SDesc);
+        const unsigned offsets[] = {0,316,332};
+        for (unsigned i = 0; i < 3; ++i) {
+            uint32_t word = 0;
+            for (unsigned j = 0; j < 4; ++j)
+                word |= uint32_t(_dmaLineBuffer[offsets[i]+j]) << (8*j);
+            tx_registers[21+i] = word;
+        }
+    }""")
 clean = once(clean, """        vscan_start();
         for (int i = 0; i < E_INK_HEIGHT; ++i)
         {

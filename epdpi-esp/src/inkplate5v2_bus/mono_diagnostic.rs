@@ -307,6 +307,8 @@ pub struct MonoDryTiming {
     pub bitmap_clean_max_us: u64,
     /// Optional explicit vendor-style scan trace; all logging after shutdown.
     pub vendor_trace: Option<VendorClearTrace>,
+    /// Optional first-frame I2S, GPIO matrix, descriptor and data snapshot.
+    pub vendor_registers: Option<[u32; 24]>,
 }
 
 /// CPU-observed diagnostics, not electrical measurements.
@@ -545,6 +547,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             bitmap_clean_min_us: u64::MAX,
             bitmap_clean_max_us: 0,
             vendor_trace: None,
+            vendor_registers: None,
         };
         for (pass, repeat) in sequence {
             let varies_by_row = match pass {
@@ -628,7 +631,7 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
     /// entry point. Caller must arm the existing watchdog.
     #[cfg(not(feature = "inkplate-direct-clear-powered"))]
     pub fn check_vendor_clear_dry(&mut self) -> ScanResult<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
-        self.run_vendor_clear_dry(false, || {}, || {})
+        self.run_vendor_clear_dry(false, false, || {}, || {})
     }
 
     /// The same scanner with conservative latch delays restored and four
@@ -640,13 +643,21 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         begin_capture: impl FnMut(),
         sample_row: impl FnMut(),
     ) -> ScanResult<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
-        self.run_vendor_clear_dry(true, begin_capture, sample_row)
+        self.run_vendor_clear_dry(true, false, begin_capture, sample_row)
+    }
+
+    /// Same guarded logic-only clear, without PCNT instrumentation.
+    /// Snapshot static register and descriptor words before first TX.
+    #[cfg(not(feature = "inkplate-direct-clear-powered"))]
+    pub fn check_vendor_register_dry(&mut self) -> ScanResult<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
+        self.run_vendor_clear_dry(true, true, || {}, || {})
     }
 
     #[cfg(not(feature = "inkplate-direct-clear-powered"))]
     fn run_vendor_clear_dry(
         &mut self,
         guarded: bool,
+        register_trace: bool,
         begin_capture: impl FnMut(),
         sample_row: impl FnMut(),
     ) -> ScanResult<I2C::Error, P::Error, <super::Inkplate5v2Tx as Inkplate5v2Dma>::Error> {
@@ -654,7 +665,7 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             return Err(Inkplate5v2BusError::Faulted);
         }
         self.diagnostic_uninstrumented = true;
-        let result = self.prepare_logic_row_diagnostic().and_then(|()| self.scan_vendor_clear(false, guarded, false, None, begin_capture, sample_row));
+        let result = self.prepare_logic_row_diagnostic().and_then(|()| self.scan_vendor_clear(false, guarded, false, register_trace, None, begin_capture, sample_row));
         let shutdown = self.shutdown_panel();
         self.faulted = true;
         shutdown.and(result)
@@ -700,7 +711,7 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             } else {
                 None
             };
-            self.scan_vendor_clear(true, true, cached_spv, evidence, || {}, || {})
+            self.scan_vendor_clear(true, true, cached_spv, trace, evidence, || {}, || {})
         });
         let shutdown = if self.power.state() == super::PowerState::Uninitialized {
             Ok(())
@@ -716,6 +727,7 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         powered: bool,
         guarded: bool,
         cached_spv: bool,
+        register_trace: bool,
         trace: Option<VendorClearTrace>,
         mut begin_capture: impl FnMut(),
         mut sample_row: impl FnMut(),
@@ -738,6 +750,7 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             bitmap_clean_min_us: u64::MAX,
             bitmap_clean_max_us: 0,
             vendor_trace: trace,
+            vendor_registers: register_trace.then_some([0; 24]),
         };
         let mut previous_end = None;
         for (pass, repeat) in clear_passes() {
@@ -763,7 +776,7 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                 let mut trace_row = 0usize;
                 let frame = timing.passes;
                 let trace_on = timing.vendor_trace.is_some() && frame < 2;
-                let mut samples_left = if !powered && guarded && timing.passes == 0 { 4 } else { 0 };
+                let mut samples_left = if !powered && guarded && !register_trace && timing.passes == 0 { 4 } else { 0 };
                 if samples_left != 0 {
                     begin_capture();
                 }
@@ -780,7 +793,8 @@ impl<I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                 };
                 let pins = &mut self.pins;
                 let delay = esp_hal::delay::Delay::new();
-                self.tx.tx.send_vendor_uniform_frame(esp_hal::time::Duration::from_micros(frame_budget_us), |edge| {
+                let snapshot = if frame == 0 { timing.vendor_registers.as_mut() } else { None };
+                self.tx.tx.send_vendor_uniform_frame(esp_hal::time::Duration::from_micros(frame_budget_us), snapshot, |edge| {
                     match edge {
                         VendorEdge::Start => {
                             if trace_on && trace_row < 4 {

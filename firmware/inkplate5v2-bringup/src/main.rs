@@ -465,12 +465,13 @@ fn main() -> ! {
                 ("ARM DIRECT PROFILE DRY", 1u8),
                 ("ARM VENDOR CLEAR DRY", 2u8),
                 ("ARM VENDOR GUARDED DRY", 3u8),
+                ("ARM VENDOR REGISTER DRY", 4u8),
             ];
             let Some(profile) = wait_for_arm(&mut arming_uart, &commands) else {
                 esp_println::println!("Arming cancelled. No bias request. Halted.");
                 halt();
             };
-            esp_println::println!("Starting logic-only direct clear; mode={profile} (0=baseline, 1=profile, 2=vendor scanner, 3=guarded vendor scanner).");
+            esp_println::println!("Starting logic-only direct clear; mode={profile} (0=baseline, 1=profile, 2=vendor scanner, 3=guarded vendor scanner, 4=register snapshot).");
             profile
         };
 
@@ -863,6 +864,7 @@ fn main() -> ! {
             let result = match profile_direct {
                 1 => bus.check_direct_clear_profile(),
                 2 => bus.check_vendor_clear_dry(),
+                4 => bus.check_vendor_register_dry(),
                 3 => {
                     let Some(capture) = vendor_capture.as_ref() else {
                         esp_println::println!("FAIL: missing pad capture.");
@@ -920,6 +922,11 @@ fn main() -> ! {
                 (Ok(timing), Ok(snapshot)) if !snapshot.pgood_pin_high() && !snapshot.clock_enabled()
                     && awake_off_verified && (!cfg!(feature = "direct-clear-dry") || timing.passes == expected_passes) => {
                     let row = &timing.row_timing;
+                    if let Some(words) = &timing.vendor_registers {
+                        esp_println::println!("TRACE I2S CONF CONF2 SAMPLE_RATE CLKM FIFO CONF1 CHAN TIMING: {:08X?}", &words[..8]);
+                        esp_println::println!("TRACE GPIO MATRIX pins [0,4,5,18,19,23,25,26,27,2,32,33]: {:08X?}", &words[8..20]);
+                        esp_println::println!("TRACE DMA control, first word, last pixel word, last padding word: {:08X?}", &words[20..]);
+                    }
                     if let Some(trace) = &timing.vendor_trace {
                         esp_println::println!("TRACE live PMIC regs [01,02,03,04,09,0A,0B,0C,0F]: {:02X?}", trace.pmic);
                         esp_println::println!("TRACE frames (gate_us, frame_us, gap_us):");

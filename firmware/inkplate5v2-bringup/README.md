@@ -975,3 +975,27 @@ before arming an energized run.
 
 For the stages after low-voltage integration see the
 [implementation plan](../../docs/inkplate5v2-implementation-plan.md).
+
+### Confirmed register differences (c5c0cce)
+
+Rust: CLKM=00104005, descriptor=C0150150, first and last pixel
+words=AAAAAAAA, final padding=00000000. Vendor: CLKM=00004005,
+descriptor=E0150150, first and last pixel words=AAAAAAAA, final
+padding=C9E1BAD6. All other sampled I2S words and all twelve GPIO
+matrix output registers matched. CLKM differs only in CLK_EN bit
+20 (ESP-IDF classic ESP32 i2s_reg.h); dividers match. Descriptor
+bit 29 is SOSF, set explicitly by Soldered, not by HAL. The vendor
+padding is uninitialized, so do not adopt any observed arbitrary
+word as a fixed waveform. The prior dry Rust scanner completed
+49 frames and verified shutdown.
+
+Use the separate vendor trace artifact to isolate the two data-side
+differences first: ARM VENDOR ZERO PAD (zero all 16 padding bytes,
+retain SOSF) and ARM VENDOR NO SOSF (clear SOSF, retain vendor
+padding). Both are clear-only, one operation per boot, unchanged
+power sequence and 49 frames. Restore the same visible gray ramp
+before each test. Verify the three TRACE register lines and optical
+result; report only the register lines and final status if all 49
+frames complete normally. Rust is unchanged. Do not copy random
+padding or alter the clock enable on the basis of register matching
+alone. The observed register values are not physical waveform proof.

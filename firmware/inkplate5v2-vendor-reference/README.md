@@ -115,3 +115,27 @@ control word and three row data words before the first AA frame.
 This adds no register writes or waveform changes. Use ARM VENDOR
 CLEAR to compare with the Rust bias-off register snapshot. The
 stock reference remains unchanged.
+
+## DMA descriptor and padding controls
+
+The hardware comparison on c5c0cce matched all 12 GPIO matrix words,
+seven of eight I2S words, and both sampled pixel words. Rust had
+CLKM 00104005, descriptor C0150150 and zero padding; vendor had
+CLKM 00004005, descriptor E0150150 and final padding C9E1BAD6.
+The clock difference is CLK_EN bit 20, not the divider. The descriptor
+difference is SOSF bit 29. The vendor allocates its line buffer without
+initializing the trailing 16 bytes, so their contents are not a defined
+waveform and must not be copied as a supposed reference value.
+
+Two separate explicitly armed clear-only controls use the same
+49 frames as ARM VENDOR CLEAR. ARM VENDOR ZERO PAD initializes all
+16 padding bytes to zero, leaving SOSF and the clock unchanged.
+ARM VENDOR NO SOSF clears only SOSF in each cleaning-group descriptor,
+leaving the normal vendor padding and clock unchanged. Each operation
+uses the ordinary vendor latch sequence and shutdown; no added frames,
+voltage changes or continuous refresh. The existing commands are
+unchanged. Restore a visible grayscale ramp using ARM VENDOR GRAY
+before each control, reboot, then run exactly one control. Compare the
+white screen and the TRACE DMA word. If any failure occurs, stop rather
+than repeatedly arming the operation. The vendor API does not certify
+shutdown. Neither experiment measures physical waveforms.

@@ -29,6 +29,8 @@ uint32_t tx_registers[24] = {};
 bool gap_mode = false;
 bool clear_only = false;
 bool guard_latch = false;
+bool zero_padding = false;
+bool clear_sosf = false;
 bool live_valid = false;
 const uint8_t trace_regs[] = {1, 2, 3, 4, 9, 10, 11, 12, 15};
 }
@@ -37,8 +39,15 @@ void inkplate_select_clear_only(bool guarded) {
     clear_only = true;
     guard_latch = guarded;
 }
+void inkplate_select_dma_control(bool padding, bool sosf) {
+    clear_only = true;
+    zero_padding = padding;
+    clear_sosf = sosf;
+}
 void inkplate_print_clean_trace()
 {
+    Serial.printf("TRACE zero_padding=%u clear_sosf=%u\n",
+                  unsigned(zero_padding), unsigned(clear_sosf));
     Serial.printf("TRACE clear_only=%u guarded_latch=%u added cleaning gap=%u us\n",
                   unsigned(clear_only), unsigned(guard_latch), gap_mode ? 6135U : 0U);
     Serial.printf("TRACE live PMIC captured=%u regs [01,02,03,04,09,0A,0B,0C,0F]:",
@@ -98,6 +107,14 @@ start = source.index("void EPDDriver::clean(uint8_t c, uint8_t rep)")
 end = source.index("void EPDDriver::hscan_start", start)
 clean = source[start:end]
 clean = once(clean, "    _dmaI2SDesc->offset = 0;", """    _dmaI2SDesc->offset = 0;
+    // Change only the selected variable in the explicitly armed
+    // clear-only control. DMA has finished consuming the previous
+    // group before clean() is called again, just as for its normal fill.
+    if (zero_padding) {
+        for (unsigned i = E_INK_WIDTH / 4; i < E_INK_WIDTH / 4 + 16; ++i)
+            _dmaLineBuffer[i] = 0;
+    }
+    if (clear_sosf) _dmaI2SDesc->sosf = 0;
     // Before the first frame and first link start, just as on Rust.
     if (clean_frames == 0) {
         tx_registers[0] = myI2S->conf.val;
@@ -168,14 +185,14 @@ driver.write_text(source)
 # Use the same one-shot sketch and only append the post-refresh report.
 s = sketch.read_text()
 s = once(s, "Inkplate display(INKPLATE_3BIT);",
-    "Inkplate display(INKPLATE_3BIT);\nvoid inkplate_print_clean_trace();\nvoid inkplate_enable_clean_gap();\nvoid inkplate_select_clear_only(bool guarded);")
+    "Inkplate display(INKPLATE_3BIT);\nvoid inkplate_print_clean_trace();\nvoid inkplate_enable_clean_gap();\nvoid inkplate_select_clear_only(bool guarded);\nvoid inkplate_select_dma_control(bool padding, bool sosf);")
 s = once(s, 'ARM VENDOR MONO or ARM VENDOR GRAY (one operation per boot, 60 s)',
-    'ARM VENDOR MONO, ARM VENDOR GRAY, ARM VENDOR GAP GRAY, ARM VENDOR CLEAR or ARM VENDOR GUARDED CLEAR (one operation per boot, 60 s)')
-s = once(s, '    bool gray = false;', '    bool gray = false;\n    bool gap = false;\n    bool clear = false;\n    bool guarded = false;')
+    'ARM VENDOR MONO, ARM VENDOR GRAY, ARM VENDOR GAP GRAY, ARM VENDOR CLEAR, ARM VENDOR GUARDED CLEAR, ARM VENDOR ZERO PAD, ARM VENDOR NO SOSF (one operation per boot, 60 s)')
+s = once(s, '    bool gray = false;', '    bool gray = false;\n    bool gap = false;\n    bool clear = false;\n    bool guarded = false;\n    bool zero_pad = false;\n    bool no_sosf = false;')
 s = once(s, '                gray = true;\n            }',
-    '                gray = true;\n            } else if (!overflow && strcmp(command, "ARM VENDOR GAP GRAY") == 0) {\n                armed = true;\n                gray = true;\n                gap = true;\n            } else if (!overflow && strcmp(command, "ARM VENDOR CLEAR") == 0) {\n                armed = true;\n                gray = true;\n                clear = true;\n            } else if (!overflow && strcmp(command, "ARM VENDOR GUARDED CLEAR") == 0) {\n                armed = true;\n                gray = true;\n                clear = true;\n                guarded = true;\n            }')
+    '                gray = true;\n            } else if (!overflow && strcmp(command, "ARM VENDOR GAP GRAY") == 0) {\n                armed = true;\n                gray = true;\n                gap = true;\n            } else if (!overflow && strcmp(command, "ARM VENDOR CLEAR") == 0) {\n                armed = true;\n                gray = true;\n                clear = true;\n            } else if (!overflow && strcmp(command, "ARM VENDOR GUARDED CLEAR") == 0) {\n                armed = true;\n                gray = true;\n                clear = true;\n                guarded = true;\n            } else if (!overflow && strcmp(command, "ARM VENDOR ZERO PAD") == 0) {\n                armed = true;\n                gray = true;\n                clear = true;\n                zero_pad = true;\n            } else if (!overflow && strcmp(command, "ARM VENDOR NO SOSF") == 0) {\n                armed = true;\n                gray = true;\n                clear = true;\n                no_sosf = true;\n            }')
 s = once(s, "    display.display(false);",
-    "    if (gap) inkplate_enable_clean_gap();\n    if (clear) inkplate_select_clear_only(guarded);\n    display.display(false);\n    inkplate_print_clean_trace();")
+    "    if (gap) inkplate_enable_clean_gap();\n    if (clear) inkplate_select_clear_only(guarded);\n    if (zero_pad || no_sosf) inkplate_select_dma_control(zero_pad, no_sosf);\n    display.display(false);\n    inkplate_print_clean_trace();")
 s = once(s, '    Serial.printf("Starting Soldered %s bands.\\n", gray ? "grayscale" : "monochrome");',
     '    if (clear) Serial.printf("Starting Soldered clear only; guarded=%u.\\n", unsigned(guarded));\n    else Serial.printf("Starting Soldered %s bands.\\n", gray ? "grayscale" : "monochrome");')
 s = once(s, "Soldered 11.2.2 optical reference", "Soldered 11.2.2 INSTRUMENTED reference")

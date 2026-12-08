@@ -1101,3 +1101,22 @@ If it fails, stop and preserve the log. Do not remove the watchdog
 or extend the deadline just to complete a failing test. Uniform-frame
 scanner optimization and diagnostic cleanup are intentionally deferred
 until the public path works on hardware.
+
+### Public framebuffer hardware baseline and grayscale conversion optimization
+
+Hardware dcc89e4 ARM DIRECT LIBRARY CHRISTMAS looked good; public
+refresh 4892116 us, scan 3962847 us, 58 frames (48477–176544 us),
+awake PMIC off and verified shutdown. This validates the stock-HAL
+public framebuffer integration for the sample image. It is not yet a
+native-resolution detail test. The fixed diagnostic scanned in 2274452 us.
+
+The first optimization is independent of I2S: the public driver now
+builds a 256-entry two-pixel waveform table once per drawing phase
+for Quality16 and M5Quality, preserving the existing scalar waveform
+engine as a reference. Host tests enumerate all four-pixel combinations
+for both panels and the M5 quality/erase tables; existing driver tests
+cover bus ordering and masks. No changes to cleaning, frame counts,
+DMA, power, deadlines or watchdog. Retest the same direct-library-refresh
+Christmas command after CI/review to measure its effect. Uniform-frame
+optimization is separate and still pending. No performance gain is
+claimed until the hardware benchmark is repeated.

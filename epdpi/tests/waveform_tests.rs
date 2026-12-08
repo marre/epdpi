@@ -2,7 +2,7 @@
 //! Pure waveform engine tests, identical in blocking and async builds.
 
 use epdpi::prelude::*;
-use epdpi::waveform::{M5Pass, WaveformEngine};
+use epdpi::waveform::{GrayPass, M5Pass, WaveformEngine};
 
 type P = Ed047tc1;
 
@@ -477,4 +477,33 @@ fn table_driven_m5_scanline_matches_the_first_implementation() {
             }
         }
     }
+}
+
+#[test]
+fn precomputed_gray_pass_matches_scalar_for_every_four_pixel_combination() {
+    fn verify<PANEL: EpdPanel>(lut: &[u8], passes: usize) {
+        for pass in 0..passes {
+            let table = GrayPass::new(lut, passes, pass);
+            let mut row = vec![0; PANEL::FB_STRIDE_BYTES];
+            let mut reference = vec![0xEE; PANEL::SCANLINE_BYTES + 4];
+            let mut actual = reference.clone();
+            // Enumerate all 65,536 ordered pairs of Gray4 source bytes.
+            // A pair encodes four independent pixels, not doubled artwork.
+            for base in (0..65536usize).step_by(PANEL::SCANLINE_PIXEL_BYTES) {
+                for (i, pair) in row.chunks_exact_mut(2).enumerate() {
+                    let value = (base + i) as u16;
+                    pair.copy_from_slice(&value.to_be_bytes());
+                }
+                WaveformEngine::lut_scanline::<PANEL>(&row, lut, passes, pass, &mut reference);
+                table.scanline::<PANEL>(&row, &mut actual);
+                assert_eq!(actual, reference, "phase {pass}, pair base {base}");
+                assert!(actual[PANEL::SCANLINE_PIXEL_BYTES..PANEL::SCANLINE_BYTES].iter().all(|&b| b == 0));
+                assert_eq!(&actual[PANEL::SCANLINE_BYTES..], &[0xEE; 4]);
+            }
+        }
+    }
+    verify::<Ed052tc4>(Ed052tc4::WAVEFORM_LUT, Ed052tc4::PASSES);
+    verify::<P>(P::WAVEFORM_LUT, P::PASSES);
+    verify::<P>(P::ERASER_LUT, P::ERASER_PASSES);
+    verify::<P>(P::QUALITY_LUT, P::QUALITY_PASSES);
 }

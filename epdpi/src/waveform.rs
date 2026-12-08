@@ -267,6 +267,40 @@ impl WaveformEngine {
     }
 }
 
+/// Precomputed two-pixel drive codes for one grayscale waveform phase.
+/// The table is built once per frame instead of looking up four levels
+/// for every output byte. No allocation or panel-specific assumptions.
+#[doc(hidden)]
+pub struct GrayPass {
+    pairs: [u8; 256],
+}
+
+impl GrayPass {
+    /// Build the same mapping as WaveformEngine::lut_scanline.
+    pub fn new(lut: &[u8], passes: usize, pass: usize) -> Self {
+        let mut codes = [0; 16];
+        for (level, code) in codes.iter_mut().enumerate() {
+            *code = lut.get(level * passes + pass).copied().unwrap_or(0);
+        }
+        let mut pairs = [0; 256];
+        for (byte, pair) in pairs.iter_mut().enumerate() {
+            *pair = (codes[byte >> 4] << 2) | codes[byte & 15];
+        }
+        Self { pairs }
+    }
+
+    /// Convert a full Gray4 row, preserving pixel order and zero padding.
+    pub fn scanline<PANEL: EpdPanel>(&self, row: &[u8], out: &mut [u8]) {
+        for (dst, src) in out.iter_mut().take(PANEL::SCANLINE_PIXEL_BYTES)
+            .zip(row.chunks_exact(2))
+        {
+            *dst = (self.pairs[usize::from(src[0])] << 4)
+                | self.pairs[usize::from(src[1])];
+        }
+        clear_padding::<PANEL>(out);
+    }
+}
+
 /// The per-pass tables for the M5GFX modes that drive only the pixel pairs that need it
 /// ([`RefreshMode::M5Text`], [`M5Fast`](RefreshMode::M5Fast), [`M5Fastest`](RefreshMode::M5Fastest)).
 ///

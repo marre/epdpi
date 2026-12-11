@@ -242,6 +242,60 @@ now retains the original encoder as `legacy` and reports the integrated
 covers the original four variants only. Live optical and timing validation
 of the integrated path is still required.
 
+#### Integrated split-table and unrolled encoder
+
+On revision `78c8f41`, the operator ran the size-optimized native chart
+and its inverse consecutively on the same bus. The comparator is the
+direct framebuffer run on `4c7f2d3`, with the original encoder and the
+same detailed profiling and release optimization level.
+
+| Measurement (us) | Previous native | Optimized native | Optimized inverse |
+| --- | ---: | ---: | ---: |
+| Full refresh | 3448598 | 3379192 | 3376116 |
+| Panel scan | 2518901 | 2449626 | 2449887 |
+| Completed frames | 2517709 | 2448353 | 2448611 |
+| Between frames | 1192 | 1273 | 1276 |
+| Minimum frame | 30592 | 30527 | 30527 |
+| Maximum frame | 113413 | 106142 | 106141 |
+| Uniform frames (49) | 1499972 | 1496737 | 1496756 |
+| Image frames (9) | 1017737 | 951616 | 951855 |
+| Row preparation | 525175 | 453386 | 453682 |
+| DMA staging | 165137 | 165151 | 165204 |
+| Transport | 172866 | 170027 | 170031 |
+| Latch | 56992 | 61006 | 60971 |
+| Logic preparation | 57216 | 56788 | 53404 |
+| Bias preparation | 66981 | 66564 | 66601 |
+| Shutdown | 714717 | 715431 | 715437 |
+
+Both optimized refreshes completed 58 frames and 6480 individual
+rows. PCAL INPUT0=0x00, OUTPUT0=0xC0, DIR0=0xC7, OUTPUT1=0xFE,
+DIR1=0xFE, PWR_GOOD=LOW, and CLOCK_GATE=OFF were reported after each
+refresh. The second run also verified the framebuffer record.
+
+Compared with the original native run, row preparation fell by
+71789 us (13.67%, from 81.05 to 69.97 us/row), image-frame time by
+66121 us (6.50%), panel scan time by 69275 us (2.75%), and full
+refresh time by 69406 us (2.01%). The live preparation saving is
+about 81% of the isolated benchmark's 88907 us encoding saving;
+the workloads and measurement boundaries are not identical.
+DMA staging changed by only 14 us. Latch time increased by 4014 us,
+but the aggregate image-frame time still improved.
+
+The optimized native and inverse scan times differ by 261 us
+(0.011% of the native scan). These are two consecutive runs on
+one board, not a population-level repeatability test. Keep the
+generic split-table/unrolled implementation as the preferred candidate.
+The operator supplied passing diagnostic logs but did not explicitly
+confirm optical quality. The readbacks are logic observations, not
+physical rail-voltage or waveform measurements. Optical equivalence
+remains to be confirmed before treating the hardware validation as
+complete. No explicit timing constants or waveform data changed.
+
+Next, investigate DMA staging and the per-row transport overhead
+without weakening power checks or the validated signal sequence.
+Retain the detailed profiling for comparisons; make it optional
+before final production performance measurements.
+
 ## Build and run
 
 Before flashing, follow the [backup and ROM recovery procedure](../../docs/inkplate5v2-recovery.md).

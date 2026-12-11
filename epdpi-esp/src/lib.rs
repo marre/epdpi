@@ -34,10 +34,11 @@
 //!
 //! The `esp32s3` feature enables the hardware-tested LCD_CAM buses for the ESP32-S3.
 //! The `esp32` feature enables classic ESP32 I2S1 parallel DMA via [`i2s_parallel`].
-//! Its memory-ordering helper is host-testable, but the hardware transmitter and its
-//! integration with e-paper control signals have not yet been validated on a board.
-//! I2S only sends data and clock: board-specific GPIO/PMIC logic still needs to implement
-//! the `EpdParallelBus` refresh lifecycle.
+//! The board-specific [`inkplate5v2_bus`] module has hardware-tested blocking
+//! full refreshes on Inkplate 5 Gen 2. Use `esp32,inkplate-full-refresh`
+//! with explicit `with_full_refresh()` authorization and a caller watchdog.
+//! The generic I2S transmitter alone does not control panel power or gate timing.
+//! See the board example for the complete, stock-HAL setup.
 //!
 //! # `esp-hal` version
 //!
@@ -50,6 +51,7 @@
 //! - `blocking` (default): blocking API, forwarded to `epdpi`.
 //! - `esp32s3`: enables `esp-hal`, `lcd_bus` and `shift_reg_bus`.
 //! - `esp32`: enables `esp-hal` and the classic ESP32 I2S1 transmitter.
+//! - `inkplate-full-refresh`: opt-in blocking Inkplate full-refresh path (with `esp32` on hardware).
 //!
 //! ```toml
 //! epdpi = "0.3"

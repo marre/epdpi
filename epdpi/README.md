@@ -10,7 +10,7 @@ which covers SPI panels that have their own controller IC.
 | Panel | Resolution | Grays | Boards |
 | :--- | :--- | :--- | :--- |
 | `Ed047tc1` | 960 x 540 | 16 | M5Stack PaperDIY, LilyGo T5 4.7 S3 V2.4 |
-| `Ed052tc4` | 1280 x 720 | 8 | Soldered Inkplate 5 Gen 2 (panel data only) |
+| `Ed052tc4` | 1280 x 720 | 8 | Soldered Inkplate 5 Gen 2 |
 
 ## Inkplate 5 Gen 2 status
 
@@ -19,9 +19,12 @@ full-cleaning pattern. The existing 4-bpp `Gray4` framebuffer is retained: level
 map to the darkest physical gray, 2/3 to the next, through 14/15 to white. Two framebuffers
 need 460,800 bytes **each**; the scanline buffer is 336 bytes including 16 trailing clocks.
 
-This is **panel data only**. It has not been verified on Inkplate hardware. The classic
-ESP32 I2S1 parallel transport, its byte ordering, GPIO expander, TPS65186 power sequencing,
-and timing need a separate board-specific implementation before any hardware refresh.
+The separate [Inkplate board bus](../epdpi-esp) has been tested on hardware in
+blocking mode: full clear, eight gray bands, nonuniform images, a native-resolution
+chart and a separately armed inverted refresh on the same bus. The two native chart
+refreshes took about 3.42 s each including ramp and shutdown. Physical pulse widths
+and rail voltages have not been independently measured. Async and partial refreshes
+are not hardware-validated for this board.
 The panel's factory VCOM calibration is not overridden. `Quality16` means the framework's
 full-cleaning grayscale mode; this panel renders eight physical levels. The M5GFX modes have no ED052TC4 waveform tables and are rejected before
 power-on with `RefreshError::UnsupportedMode`. The generic four-pass `FastMono`

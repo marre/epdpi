@@ -103,19 +103,18 @@ pub fn pack_inkplate5v2_scanline(
         return Err(PackError::TooLong);
     }
 
-    for i in 0..(PIXEL_BYTES / 4) {
-        let base = i * 4;
-        let src = PIXEL_BYTES - 1 - base;
-        // Peripheral emits each four-byte DMA group in [2,3,0,1] order
-        // under esp-hal 1.1. Match Soldered's source's [2,3,0,1] layout.
-        dma[base] = reverse_drive_codes(logical[src - 2]);
-        dma[base + 1] = reverse_drive_codes(logical[src - 3]);
-        dma[base + 2] = reverse_drive_codes(logical[src]);
-        dma[base + 3] = reverse_drive_codes(logical[src - 1]);
+    let (src, _) = logical[..PIXEL_BYTES].as_chunks::<4>();
+    let (dst, _) = dma[..PIXEL_BYTES].as_chunks_mut::<4>();
+    for (src, dst) in src.iter().rev().zip(dst) {
+        // Reverse the pixel codes and compensate for the I2S word order.
+        *dst = [
+            DRIVE_REVERSE[usize::from(src[1])],
+            DRIVE_REVERSE[usize::from(src[0])],
+            DRIVE_REVERSE[usize::from(src[3])],
+            DRIVE_REVERSE[usize::from(src[2])],
+        ];
     }
-    // Although the vendor emits zero padding, the HAL still swaps the
-    // 16 trailing samples in four-byte words. Keep the helper correct for
-    // nonzero test patterns as well as production zero padding.
+    // Preserve the generic I2S ordering for the trailing clock bytes.
     pack_i2s1_scanline(
         &logical[PIXEL_BYTES..ROW_BYTES],
         &mut dma[PIXEL_BYTES..ROW_BYTES],
@@ -123,10 +122,29 @@ pub fn pack_inkplate5v2_scanline(
     Ok(ROW_BYTES)
 }
 
+// Generate the table from the existing scalar definition, rather than
+// maintaining a second literal mapping.
+const fn drive_reverse_table() -> [u8; 256] {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < table.len() {
+        table[i] = reverse_drive_codes(i as u8);
+        i += 1;
+    }
+    table
+}
+
+static DRIVE_REVERSE: [u8; 256] = drive_reverse_table();
+
 #[cfg(feature = "esp32")]
 mod hardware;
 #[cfg(feature = "esp32")]
 pub use hardware::{Esp32I2sTx, I2sTxError};
 
-#[cfg(all(feature = "esp32", feature = "inkplate-clock-probe"))]
+#[cfg(all(feature = "esp32", feature = "inkplate-scan"))]
 pub(crate) mod reference_row;
+
+// Bias-only and scanning diagnostics are separate modes. Full refresh
+// deliberately includes the shared bias preparation and shutdown code.
+#[cfg(all(feature = "inkplate-scan", feature = "inkplate-bias-diagnostic", not(feature = "inkplate-full-refresh")))]
+compile_error!("Select the logic-only scan or bias diagnostic, or inkplate-full-refresh.");

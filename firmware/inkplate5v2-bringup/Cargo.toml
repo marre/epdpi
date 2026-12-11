@@ -16,17 +16,23 @@ name = "inkplate5v2-dma-check"
 path = "src/bin/inkplate5v2-dma-check.rs"
 required-features = ["dma-check"]
 
+[[bin]]
+name = "inkplate5v2-encoder-bench"
+path = "src/bin/inkplate5v2-encoder-bench.rs"
+required-features = ["encoder-bench"]
+
 [features]
 default = []
-library-refresh = ["prepared-row-check", "dep:epdpi", "epdpi-esp/inkplate-full-refresh"]
-comparison-refresh = ["prepared-row-check", "dep:epdpi", "epdpi-esp/inkplate-full-refresh", "epdpi-esp/inkplate-mono-refresh"]
+library-refresh = ["board-row-check", "dep:epdpi", "epdpi-esp/inkplate-full-refresh"]
+library-refresh-profiled = ["library-refresh", "epdpi-esp/inkplate-row-profile"]
+# Historical spelling; both names build the same stock-HAL example.
+direct-library-refresh = ["library-refresh"]
 dma-check = []
+encoder-bench = ["dep:epdpi"]
 board-row-check = ["epdpi-esp/inkplate-row-diagnostic"]
-prepared-row-check = ["board-row-check", "epdpi-esp/inkplate-prepared-start"]
-clock-probe = ["prepared-row-check", "epdpi-esp/inkplate-clock-probe"]
-mono-dry-check = ["prepared-row-check", "epdpi-esp/inkplate-mono-dry"]
-mono-dry-240 = ["mono-dry-check"]
-mono-first-refresh = ["mono-dry-240", "epdpi-esp/inkplate-mono-refresh"]
+clock-probe = ["board-row-check", "epdpi-esp/inkplate-scan"]
+# Historical name for the validated full-frame logic-only probe.
+direct-stop-probe = ["clock-probe"]
 low-voltage-prep = []
 low-voltage-cycles = ["low-voltage-prep"]
 pmic-standby-check = []

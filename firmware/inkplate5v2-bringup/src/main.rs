@@ -11,13 +11,8 @@
 
 #[cfg(feature = "clock-probe")]
 mod clock_probe;
-#[cfg(any(feature = "library-refresh", feature = "comparison-refresh"))]
+#[cfg(feature = "library-refresh")]
 mod epdpi_example;
-
-#[cfg(feature = "comparison-refresh")]
-use epdpi_esp::inkplate5v2_bus::MonoPattern;
-#[cfg(feature = "comparison-refresh")]
-use epdpi_example::ExampleImage;
 
 use esp_backtrace as _;
 use epdpi_esp::inkplate5v2_power::{ExpanderSnapshot, Inkplate5v2Power};
@@ -34,10 +29,7 @@ use epdpi_esp::inkplate5v2_bus::{Inkplate5v2Bus, Inkplate5v2DirectPins, Inkplate
 use epdpi_esp::inkplate5v2_power::PmicSnapshot;
 
 #[cfg(any(
-    all(feature = "library-refresh", feature = "mono-dry-check"),
-    all(feature = "clock-probe", any(
-        feature = "mono-dry-check", feature = "comparison-refresh", feature = "library-refresh",
-    )),
+    all(feature = "clock-probe", feature = "library-refresh"),
     all(feature = "low-voltage-prep", feature = "pmic-standby-check"),
     all(feature = "low-voltage-prep", feature = "pmic-logic-check"),
     all(feature = "pmic-standby-check", feature = "pmic-logic-check"),
@@ -58,38 +50,6 @@ use esp_hal::{
 };
 
 esp_bootloader_esp_idf::esp_app_desc!();
-
-#[cfg(feature = "comparison-refresh")]
-#[derive(Clone, Copy)]
-enum ComparisonChoice {
-    Direct(MonoPattern),
-    Library(LibraryUpdate),
-}
-
-#[cfg(feature = "comparison-refresh")]
-#[derive(Clone, Copy)]
-enum LibraryUpdate {
-    Image(ExampleImage),
-    Clear,
-    BckClear,
-    EofClear,
-    RecoveryClear,
-}
-
-#[cfg(feature = "comparison-refresh")]
-impl LibraryUpdate {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Image(ExampleImage::Christmas) => "Christmas refresh",
-            Self::Image(ExampleImage::GrayscaleTest) => "GrayscaleTest refresh",
-            Self::Image(ExampleImage::LightShades) => "light-shade test refresh",
-            Self::Clear => "white clear",
-            Self::BckClear => "white clear (I2S1 BCK)",
-            Self::EofClear => "white clear (I2S1 BCK, SPH released at DMA EOF)",
-            Self::RecoveryClear => "recovery clear",
-        }
-    }
-}
 
 fn log_snapshot(snapshot: ExpanderSnapshot) {
     esp_println::println!(
@@ -200,9 +160,7 @@ fn main() -> ! {
     let config = esp_hal::Config::default();
     // Keep both comparison paths at the CPU speed used by the standalone refreshes.
     #[cfg(any(
-        feature = "mono-dry-240",
         feature = "library-refresh",
-        feature = "comparison-refresh",
         feature = "clock-probe",
     ))]
     let config = config.with_cpu_clock(esp_hal::clock::CpuClock::_240MHz);
@@ -231,14 +189,8 @@ fn main() -> ! {
     {
         let mode = if cfg!(feature = "clock-probe") {
             "ONE-ROW GPIO PULSE PROBE; LOGIC SUPPLY ONLY; OE OFF"
-        } else if cfg!(feature = "comparison-refresh") {
-            "FOUR-WAY IMAGE COMPARISON: DIRECT AND EPDPI"
         } else if cfg!(feature = "library-refresh") {
-            "EPDPI FRAMEBUFFER CHRISTMAS EXAMPLE"
-        } else if cfg!(feature = "mono-first-refresh") {
-            "EXPERIMENTAL ONE-SHOT PANEL REFRESH"
-        } else if cfg!(feature = "mono-dry-check") {
-            "MONOCHROME DRY RUN, 53 PASSES; LOGIC SUPPLY ONLY; OE OFF"
+            "EPDPI FRAMEBUFFER EXAMPLE / DIRECT I2S"
         } else {
             "ONE-SHOT BOARD ROW CHECK; LOGIC SUPPLY ONLY; OE OFF"
         };
@@ -247,16 +199,21 @@ fn main() -> ! {
             esp_hal::system::reset_reason(),
         );
     }
-    #[cfg(any(feature = "mono-dry-check", feature = "library-refresh", feature = "comparison-refresh"))]
+    #[cfg(feature = "library-refresh")]
     esp_println::println!(
         "CPU clock: {} MHz; requested I2S sample clock: 16 MHz.",
         esp_hal::clock::cpu_clock().as_mhz(),
     );
-    #[cfg(feature = "prepared-row-check")]
-    esp_println::println!("Prepared I2S start: DMA and FIFO before SPH/CKV; 1 ms priming deadline.");
+    #[cfg(feature = "clock-probe")]
+    esp_println::println!("Direct I2S: BCK, EOF and automatic stop; logic only.");
     esp_println::println!("Before flashing, verify the original full-flash backup and ROM recovery.");
 
+    // Fast-mode passed powered native/inverse refreshes on this board.
+    // Keep unrelated bring-up diagnostics at their original 100 kHz.
+    let i2c_khz = if cfg!(feature = "library-refresh") { 400 } else { 100 };
+    esp_println::println!("Requested I2C clock: {i2c_khz} kHz.");
     let i2c = match I2c::new(peripherals.I2C0, I2cConfig::default()
+        .with_frequency(esp_hal::time::Rate::from_khz(i2c_khz))
         .with_software_timeout(SoftwareTimeout::Transaction(Duration::from_millis(20)))) {
         Ok(i2c) => i2c
             .with_sda(peripherals.GPIO21)
@@ -384,73 +341,13 @@ fn main() -> ! {
             halt();
         }
 
-        #[cfg(feature = "mono-first-refresh")]
-        let pattern = {
-            use epdpi_esp::inkplate5v2_bus::MonoPattern;
-            let commands = [
-                ("ARM FIRST REFRESH", MonoPattern::Checkerboard),
-                ("ARM INVERT", MonoPattern::InvertedCheckerboard),
-                ("ARM DISPLAY DEMO", MonoPattern::Departures),
-                ("ARM GRAYSCALE", MonoPattern::Grayscale),
-                ("ARM CHRISTMAS", MonoPattern::Christmas),
-            ];
-            let Some(pattern) = wait_for_arm(&mut arming_uart, &commands) else {
-                esp_println::println!("Arming cancelled. Halted.");
-                halt();
-            };
-            esp_println::println!("Starting armed refresh: {pattern:?}.");
-            pattern
-        };
-
-        #[cfg(feature = "comparison-refresh")]
-        let choice = {
-            let commands = [
-                (
-                    "ARM DIRECT CHRISTMAS",
-                    ComparisonChoice::Direct(MonoPattern::Christmas),
-                ),
-                (
-                    "ARM DIRECT GRAYSCALE",
-                    ComparisonChoice::Direct(MonoPattern::Grayscale),
-                ),
-                (
-                    "ARM LIBRARY CHRISTMAS",
-                    ComparisonChoice::Library(LibraryUpdate::Image(ExampleImage::Christmas)),
-                ),
-                (
-                    "ARM LIBRARY GRAYSCALE",
-                    ComparisonChoice::Library(LibraryUpdate::Image(ExampleImage::GrayscaleTest)),
-                ),
-                (
-                    "ARM LIGHT SHADES",
-                    ComparisonChoice::Library(LibraryUpdate::Image(ExampleImage::LightShades)),
-                ),
-                ("ARM LIBRARY CLEAR", ComparisonChoice::Library(LibraryUpdate::Clear)),
-                ("ARM BCK CLEAR", ComparisonChoice::Library(LibraryUpdate::BckClear)),
-                ("ARM EOF CLEAR", ComparisonChoice::Library(LibraryUpdate::EofClear)),
-                (
-                    "ARM RECOVERY CLEAR",
-                    ComparisonChoice::Library(LibraryUpdate::RecoveryClear),
-                ),
-            ];
-            let Some(choice) = wait_for_arm(&mut arming_uart, &commands) else {
-                esp_println::println!("Arming cancelled. Halted.");
-                halt();
-            };
-            choice
-        };
-
-        #[cfg(feature = "comparison-refresh")]
-        let mut comparison_psram = esp_hal::psram::Psram::new(peripherals.PSRAM, Default::default());
-
         #[cfg(feature = "clock-probe")]
         let probe_mode = {
             use clock_probe::ProbeMode;
             let commands = [
-                ("ARM PROBE WS", ProbeMode::Ws),
-                ("ARM PROBE BCK", ProbeMode::Bck),
-                ("ARM PROBE EOF", ProbeMode::BckEof),
                 ("ARM PROBE REFERENCE", ProbeMode::Reference),
+                ("ARM PROBE REPEAT", ProbeMode::Repeat),
+                ("ARM PROBE FRAME", ProbeMode::Frame),
             ];
             let Some(mode) = wait_for_arm(&mut arming_uart, &commands) else {
                 esp_println::println!("Arming cancelled. Halted.");
@@ -460,11 +357,29 @@ fn main() -> ! {
         };
 
         #[cfg(feature = "library-refresh")]
+        let native_chart = {
+            let Some(native) = wait_for_arm(&mut arming_uart, &[
+                ("ARM DIRECT LIBRARY CHRISTMAS", false),
+                ("ARM DIRECT LIBRARY NATIVE", true),
+            ]) else {
+                esp_println::println!("Arming cancelled. Halted.");
+                halt();
+            };
+            native
+        };
+
+        #[cfg(feature = "library-refresh")]
+        let library_image = if native_chart {
+            epdpi_example::ExampleImage::Native
+        } else {
+            epdpi_example::ExampleImage::Christmas
+        };
+        #[cfg(feature = "library-refresh")]
         let mut psram = esp_hal::psram::Psram::new(peripherals.PSRAM, Default::default());
         #[cfg(feature = "library-refresh")]
         let Some((frame, previous)) = epdpi_example::image_buffers(
             &mut psram,
-            epdpi_example::ExampleImage::Christmas,
+            library_image,
         ) else {
             esp_println::println!("PSRAM unavailable or too small for both framebuffers. Halted.");
             halt();
@@ -475,33 +390,19 @@ fn main() -> ! {
             use esp_hal::timer::timg::{MwdtStage, TimerGroup};
             #[cfg(feature = "clock-probe")]
             let timeout = Duration::from_secs(2);
-            #[cfg(feature = "comparison-refresh")]
-            let timeout = if matches!(choice, ComparisonChoice::Library(_)) {
-                Duration::from_secs(10)
-            } else {
-                Duration::from_secs(8)
-            };
-            #[cfg(all(not(feature = "comparison-refresh"), feature = "mono-first-refresh"))]
-            let timeout = Duration::from_secs(8);
-            #[cfg(not(any(feature = "comparison-refresh", feature = "mono-first-refresh", feature = "clock-probe")))]
+            #[cfg(feature = "library-refresh")]
             let timeout = {
-                let (command, timeout) = if cfg!(feature = "library-refresh") {
-                    ("ARM LIBRARY CHRISTMAS", Duration::from_secs(10))
-                } else if cfg!(feature = "mono-dry-check") {
-                    ("ARM MONO DRY RUN", Duration::from_secs(30))
-                } else {
-                    ("ARM BOARD ROW", Duration::from_secs(2))
-                };
-                if wait_for_arm(&mut arming_uart, &[(command, ())]).is_none() {
+                esp_println::println!("Starting armed EpdDisplay refresh.");
+                Duration::from_secs(10)
+            };
+            #[cfg(not(any(feature = "library-refresh", feature = "clock-probe")))]
+            let timeout = {
+                if wait_for_arm(&mut arming_uart, &[("ARM BOARD ROW", ())]).is_none() {
                     esp_println::println!("Arming cancelled. Halted.");
                     halt();
                 }
-                if cfg!(feature = "library-refresh") {
-                    esp_println::println!("Starting armed EpdDisplay refresh.");
-                } else {
-                    esp_println::println!("Starting logic-only scan diagnostic.");
-                }
-                timeout
+                esp_println::println!("Starting logic-only scan diagnostic.");
+                Duration::from_secs(2)
             };
             let mut watchdog = TimerGroup::new(peripherals.TIMG0).wdt;
             watchdog.set_timeout(MwdtStage::Stage0, timeout);
@@ -553,64 +454,68 @@ fn main() -> ! {
         };
         let tx = Inkplate5v2Tx::new(peripherals.I2S1, peripherals.DMA_I2S1, tx_buffer, pixel_pins);
         #[cfg(feature = "clock-probe")]
-        let tx = match probe_mode {
-            clock_probe::ProbeMode::Ws => tx.with_clock_probe_inputs(),
-            clock_probe::ProbeMode::Reference => tx.with_clock_probe_inputs().with_reference_row(),
-            _ => tx.with_clock_probe_inputs().with_vendor_bck(),
-        };
-        #[cfg(feature = "comparison-refresh")]
-        let tx = if matches!(choice, ComparisonChoice::Library(LibraryUpdate::BckClear | LibraryUpdate::EofClear)) {
-            tx.with_vendor_bck()
-        } else {
-            tx
-        };
+        let tx = tx.with_clock_probe_inputs();
         let bus = Inkplate5v2Bus::new(tx, power, pins);
-        #[cfg(feature = "clock-probe")]
-        let bus = if matches!(probe_mode, clock_probe::ProbeMode::BckEof | clock_probe::ProbeMode::Reference) {
-            bus.with_eof_source_start()
-        } else {
-            bus
-        };
-        #[cfg(feature = "comparison-refresh")]
-        let bus = if matches!(choice, ComparisonChoice::Library(LibraryUpdate::EofClear)) {
-            bus.with_eof_source_start()
-        } else {
-            bus
-        };
         #[cfg(not(feature = "library-refresh"))]
         let mut bus = bus;
 
-        #[cfg(feature = "comparison-refresh")]
-        match choice {
-            ComparisonChoice::Library(update) => {
-                let buffers = match update {
-                    LibraryUpdate::Image(image) => {
-                        epdpi_example::image_buffers(&mut comparison_psram, image)
-                            .map(|(frame, previous)| (Some(frame), previous))
+        #[cfg(feature = "library-refresh")]
+        {
+            #[cfg(feature = "library-refresh")]
+            let mut frame = frame;
+            let Some((mut bus, passed)) = epdpi_example::update_panel(
+                bus.with_full_refresh(),
+                Some(&frame),
+                &mut *previous,
+            ) else {
+                watchdog.disable();
+                halt();
+            };
+            let final_snapshot = bus.inspect();
+            watchdog.disable();
+            epdpi_example::log_scan_timing(bus.full_refresh_timing());
+            match &final_snapshot {
+                Ok(snapshot) => {
+                    log_snapshot(*snapshot);
+                    if passed && !snapshot.pgood_pin_high() && !snapshot.clock_enabled()
+                        && bus.power().pmic_fault_snapshot().awake_off_verified
+                    {
+                        #[cfg(feature = "library-refresh")]
+                        if native_chart {
+                            esp_println::println!("PASS: direct I2S EpdDisplay native chart; shutdown verified.");
+                        } else {
+                            esp_println::println!("PASS: direct I2S EpdDisplay Christmas refresh; shutdown verified.");
+                        }
+                    } else {
+                        esp_println::println!("FAIL: EpdDisplay refresh or shutdown verification.");
                     }
-                    LibraryUpdate::Clear | LibraryUpdate::BckClear
-                    | LibraryUpdate::EofClear | LibraryUpdate::RecoveryClear => {
-                        epdpi_example::clear_buffer(&mut comparison_psram)
-                            .map(|previous| (None, previous))
-                    }
-                };
-                let Some((frame, previous)) = buffers else {
-                    watchdog.disable();
-                    esp_println::println!("PSRAM unavailable or too small for the display buffers. Halted.");
+                }
+                Err(error) => esp_println::println!("FAIL: final shutdown readback: {error:?}"),
+            }
+            if !passed {
+                esp_println::println!("PMIC fault evidence: {:?}", bus.power().pmic_fault_snapshot());
+            }
+            #[cfg(feature = "library-refresh")]
+            if native_chart && passed && bus.full_refresh_timing().frames == 58
+                && bus.power().pmic_fault_snapshot().awake_off_verified
+                && matches!(final_snapshot, Ok(snapshot) if !snapshot.pgood_pin_high() && !snapshot.clock_enabled())
+                && previous == frame.as_bytes()
+            {
+                // Leave the first chart visible for inspection. No second
+                // ramp until explicitly armed, with all off checks passed.
+                if wait_for_arm(&mut arming_uart, &[("ARM DIRECT NATIVE INVERT", ())]).is_none() {
+                    esp_println::println!("Second refresh not armed. Halted with panel off.");
                     halt();
-                };
-                let label = update.label();
-                esp_println::println!("Starting armed EpdDisplay {label}.");
-                let bus = bus.with_full_refresh();
-                let result = match update {
-                    LibraryUpdate::RecoveryClear => {
-                        epdpi_example::update_panel::<epdpi_example::RecoveryClear, _>(
-                            bus, None, previous,
-                        )
-                    }
-                    _ => epdpi_example::update_panel(bus, frame.as_ref(), previous),
-                };
-                let Some((mut bus, passed)) = result else {
+                }
+                for byte in frame.as_bytes_mut() {
+                    *byte = !*byte;
+                }
+                watchdog.enable();
+                watchdog.feed();
+                esp_println::println!("Starting second armed refresh on the same bus.");
+                let Some((mut bus, passed)) = epdpi_example::update_panel(
+                    bus, Some(&frame), &mut *previous,
+                ) else {
                     watchdog.disable();
                     halt();
                 };
@@ -622,158 +527,100 @@ fn main() -> ! {
                         log_snapshot(snapshot);
                         if passed && !snapshot.pgood_pin_high() && !snapshot.clock_enabled()
                             && bus.power().pmic_fault_snapshot().awake_off_verified
+                            && bus.full_refresh_timing().frames == 58
+                            && previous == frame.as_bytes()
                         {
-                            esp_println::println!("PASS: EpdDisplay {label}; shutdown verified.");
+                            esp_println::println!("PASS: second native refresh on same bus; shutdown and framebuffer record verified.");
                         } else {
-                            esp_println::println!("FAIL: EpdDisplay refresh or shutdown verification.");
+                            esp_println::println!("FAIL: second native refresh or shutdown/record verification.");
                         }
                     }
-                    Err(error) => esp_println::println!("FAIL: final shutdown readback: {error:?}"),
+                    Err(error) => esp_println::println!("FAIL: second shutdown readback: {error:?}"),
                 }
-                if !passed {
-                    esp_println::println!("PMIC fault evidence: {:?}", bus.power().pmic_fault_snapshot());
-                }
-                halt();
-            }
-            ComparisonChoice::Direct(pattern) => {
-                esp_println::println!("Starting armed direct refresh: {pattern:?}.");
-                let check = bus.check_mono_pattern(pattern);
-                let final_snapshot = bus.inspect();
-                watchdog.disable();
-                match final_snapshot.as_ref() {
-                    Ok(snapshot) => log_snapshot(*snapshot),
-                    Err(error) => esp_println::println!("Final PCAL readback failed: {error:?}"),
-                }
-                if let Err(error) = check.shutdown {
-                    esp_println::println!("FAIL: shutdown unverified: {error:?}");
-                    if let Err(scan_error) = check.scan {
-                        esp_println::println!("Scan error: {scan_error:?}");
-                    }
-                    esp_println::println!("PMIC fault evidence: {:?}", bus.power().pmic_fault_snapshot());
-                    halt();
-                }
-                match (check.scan, final_snapshot) {
-                    (Ok(timing), Ok(snapshot)) if !snapshot.pgood_pin_high() && !snapshot.clock_enabled() => {
-                        esp_println::println!(
-                            "PASS: direct {pattern:?}; {} passes; scan={} us; shutdown verified.",
-                            timing.passes, timing.scan_us,
-                        );
-                    }
-                    (Err(error), _) => {
-                        esp_println::println!("FAIL: direct scan: {error:?}");
-                        esp_println::println!("PMIC fault evidence: {:?}", bus.power().pmic_fault_snapshot());
-                    }
-                    _ => esp_println::println!("FAIL: final shutdown readback."),
-                }
-                halt();
-            }
-        }
-
-        #[cfg(feature = "library-refresh")]
-        {
-            let Some((mut bus, passed)) = epdpi_example::update_panel(
-                bus.with_full_refresh(),
-                Some(&frame),
-                previous,
-            ) else {
-                watchdog.disable();
-                halt();
-            };
-            let final_snapshot = bus.inspect();
-            watchdog.disable();
-            epdpi_example::log_scan_timing(bus.full_refresh_timing());
-            match final_snapshot {
-                Ok(snapshot) => {
-                    log_snapshot(snapshot);
-                    if passed && !snapshot.pgood_pin_high() && !snapshot.clock_enabled()
-                        && bus.power().pmic_fault_snapshot().awake_off_verified
-                    {
-                        esp_println::println!("PASS: EpdDisplay Christmas refresh; shutdown verified.");
-                    } else {
-                        esp_println::println!("FAIL: EpdDisplay refresh or shutdown verification.");
-                    }
-                }
-                Err(error) => esp_println::println!("FAIL: final shutdown readback: {error:?}"),
-            }
-            if !passed {
-                esp_println::println!("PMIC fault evidence: {:?}", bus.power().pmic_fault_snapshot());
-            }
-            halt();
-        }
-
-        #[cfg(feature = "mono-dry-check")]
-        {
-            #[cfg(feature = "mono-first-refresh")]
-            let (result, shutdown) = {
-                let check = bus.check_mono_pattern(pattern);
-                (check.scan, check.shutdown)
-            };
-            #[cfg(not(feature = "mono-first-refresh"))]
-            let result = bus.check_mono_dry();
-            let final_snapshot = bus.inspect();
-            watchdog.disable();
-            match final_snapshot.as_ref() {
-                Ok(snapshot) => log_snapshot(*snapshot),
-                Err(error) => esp_println::println!("Final PCAL readback failed: {error:?}"),
-            }
-            #[cfg(feature = "mono-first-refresh")]
-            if let Err(error) = shutdown {
-                esp_println::println!("FAIL: shutdown unverified: {error:?}");
-                if let Err(scan_error) = result {
-                    esp_println::println!("Scan error: {scan_error:?}");
-                }
-                esp_println::println!("PMIC fault evidence: {:?}", bus.power().pmic_fault_snapshot());
-                halt();
-            }
-            match (result, final_snapshot) {
-                (Ok(timing), Ok(snapshot)) if !snapshot.pgood_pin_high() && !snapshot.clock_enabled() => {
-                    let row = &timing.row_timing;
-                    esp_println::println!("Row timing: {} samples; total/max in us", row.rows);
-                    for (label, phase) in [
-                        ("stage", &row.stage), ("prime", &row.prime), ("TX", &row.tx),
-                        ("reclaim", &row.reclaim), ("latch", &row.latch),
-                    ] {
-                        esp_println::println!("  {label}: {} / {}", phase.total_us, phase.max_us);
-                    }
-                    esp_println::println!(
-                        "Outside measured row phases: {} us",
-                        timing.scan_us.saturating_sub(row.total_us()),
-                    );
-                    #[cfg(feature = "mono-first-refresh")]
-                    let (kind, status) = {
-                        let kind = if pattern.is_grayscale() {
-                            "grayscale powered"
-                        } else {
-                            "monochrome powered"
-                        };
-                        (kind, "shutdown verified")
-                    };
-                    #[cfg(not(feature = "mono-first-refresh"))]
-                    let (kind, status) = ("monochrome dry", "bias never requested; shutdown verified");
-                    esp_println::println!(
-                        "PASS: {} {kind} passes; min/max={} / {} us; scan={} us; {status}.",
-                        timing.passes, timing.min_pass_us, timing.max_pass_us, timing.scan_us,
-                    );
-                }
-                (Err(error), _) => {
-                    esp_println::println!("FAIL: scan: {error:?}");
-                    esp_println::println!("PMIC fault evidence: {:?}", bus.power().pmic_fault_snapshot());
-                }
-                _ => esp_println::println!("FAIL: final shutdown readback."),
             }
             halt();
         }
 
         #[cfg(all(
             feature = "board-row-check",
-            not(any(
-                feature = "mono-dry-check",
-                feature = "library-refresh",
-                feature = "comparison-refresh",
-            ))
+            not(feature = "library-refresh")
         ))]
         {
             use epdpi_esp::inkplate5v2_bus::INKPLATE5V2_ROW_BYTES;
+            #[cfg(feature = "clock-probe")]
+            if matches!(probe_mode, clock_probe::ProbeMode::Repeat | clock_probe::ProbeMode::Frame) {
+                use epdpi_esp::inkplate5v2_bus::INKPLATE5V2_ROWS;
+                let full_frame = matches!(probe_mode, clock_probe::ProbeMode::Frame);
+                let expected_rows = if full_frame { INKPLATE5V2_ROWS } else { 32 };
+                let patterns = [0xaa, 0x55, 0x00, 0xff];
+                let rows = patterns.map(|pattern| {
+                    let mut row = [0; INKPLATE5V2_ROW_BYTES];
+                    row[..INKPLATE5V2_ROW_BYTES - 16].fill(pattern);
+                    row
+                });
+                // Keep bounded summary storage rather than allocating 720 samples.
+                let mut first = [[0i16; 5]; 4];
+                let mut first_mismatch = None;
+                let mut captured = 0;
+                let mut mismatches = 0;
+                let mut min_sph = i16::MAX;
+                let mut max_sph = i16::MIN;
+                capture.start();
+                let mut observe = |index: usize| {
+                    let counts = capture.sample();
+                    if index + 1 < expected_rows {
+                        capture.restart();
+                    }
+                    if index < first.len() { first[index] = counts; }
+                    captured += 1;
+                    let [cl, sph, d0, d1, le] = counts;
+                    let pattern = patterns[index % patterns.len()];
+                    let expected_d0 = if pattern & 1 != 0 { 320 } else { 0 };
+                    let expected_d1 = if pattern & 2 != 0 { 320 } else { 0 };
+                    if cl != 336 || sph != 320 || d0 != expected_d0 || d1 != expected_d1 || le != 1 {
+                        mismatches += 1;
+                        if first_mismatch.is_none() {
+                            first_mismatch = Some((index, counts));
+                        }
+                    }
+                    min_sph = min_sph.min(sph);
+                    max_sph = max_sph.max(sph);
+                };
+                let result = if full_frame {
+                    bus.check_board_frame_captured(&rows, &mut observe).map(Some)
+                } else {
+                    bus.check_board_rows_captured(&rows, &mut observe).map(|()| None)
+                };
+                capture.stop();
+                let final_snapshot = bus.inspect();
+                watchdog.disable();
+                for (index, &[cl, sph, d0, d1, le]) in first[..captured.min(4)].iter().enumerate() {
+                    let pattern = patterns[index % patterns.len()];
+                    esp_println::println!(
+                        "Row {index}, pattern={pattern:02X}: CL={cl}; SPH-low={sph}; D0={d0}; D1={d1}; LE={le}"
+                    );
+                }
+                if let Some((index, counts)) = first_mismatch {
+                    esp_println::println!("First mismatch at row {index}: {counts:?}");
+                }
+                esp_println::println!("Rows: {captured}/{expected_rows}; count mismatches={mismatches}; SPH-low min/max={min_sph}/{max_sph}");
+                if let Ok(Some(elapsed)) = result.as_ref() {
+                    esp_println::println!("Frame with PCNT sampling and settle: {elapsed} us");
+                }
+                if let Ok(snapshot) = &final_snapshot { log_snapshot(*snapshot); }
+                match (result, final_snapshot) {
+                    (Ok(_), Ok(snapshot)) if captured == expected_rows && mismatches == 0
+                        && !snapshot.pgood_pin_high() && !snapshot.clock_enabled() => {
+                        esp_println::println!("PASS: logic-only DMA scan; bias never requested; shutdown verified.");
+                    }
+                    (Err(error), _) => {
+                        esp_println::println!("FAIL: logic-only DMA scan: {error:?}");
+                        esp_println::println!("PMIC fault evidence: {:?}", bus.power().pmic_fault_snapshot());
+                    }
+                    _ => esp_println::println!("FAIL: row count or shutdown verification."),
+                }
+                halt();
+            }
             let mut row = [0; INKPLATE5V2_ROW_BYTES];
             #[cfg(feature = "clock-probe")]
             {
@@ -783,13 +630,37 @@ fn main() -> ! {
             #[cfg(not(feature = "clock-probe"))]
             row[..INKPLATE5V2_ROW_BYTES - 16].fill(0x5a);
             #[cfg(feature = "clock-probe")]
-            let result = bus.check_board_row_captured(&row, || capture.stop());
+            let (result, register_snapshot) = {
+                let mut registers = None;
+                let result = bus.check_board_row_captured(&row, || {
+                    capture.stop();
+                    let regs = esp_hal::peripherals::I2S1::regs();
+                    registers = Some([
+                        regs.conf().read().bits(), regs.conf2().read().bits(),
+                        regs.sample_rate_conf().read().bits(), regs.clkm_conf().read().bits(),
+                        regs.fifo_conf().read().bits(), regs.conf1().read().bits(),
+                        regs.conf_chan().read().bits(), regs.timing().read().bits(),
+                        regs.lc_conf().read().bits(), regs.out_link().read().bits(),
+                    ]);
+                });
+                (result, registers)
+            };
             #[cfg(not(feature = "clock-probe"))]
             let result = bus.check_board_row(&row);
             let final_snapshot = bus.inspect();
             watchdog.disable();
             #[cfg(feature = "clock-probe")]
-            capture.report(probe_mode);
+            {
+                capture.report(probe_mode);
+                if let Some(registers) = register_snapshot {
+                    for (name, value) in [
+                        "CONF", "CONF2", "SAMPLE_RATE_CONF", "CLKM_CONF", "FIFO_CONF",
+                        "CONF1", "CONF_CHAN", "TIMING", "LC_CONF", "OUT_LINK",
+                    ].into_iter().zip(registers) {
+                        esp_println::println!("I2S1 {name}=0x{value:08X}");
+                    }
+                }
+            }
             match &final_snapshot {
                 Ok(snapshot) => log_snapshot(*snapshot),
                 Err(error) => esp_println::println!("Final PCAL readback failed: {error:?}"),

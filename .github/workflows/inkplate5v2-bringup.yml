@@ -7,8 +7,11 @@ on:
     paths:
       - 'firmware/inkplate5v2-bringup/**'
       - 'epdpi-esp/Cargo.toml'
+      - 'epdpi/src/**'
       - 'epdpi-esp/src/inkplate5v2_*.rs'
       - 'epdpi-esp/src/inkplate5v2_bus/**'
+      - 'epdpi-esp/src/inkplate5v2_power/**'
+      - 'epdpi-esp/src/inkplate5v2_timing/**'
       - 'epdpi-esp/assets/inkplate-departures.pbm'
       - 'epdpi-esp/assets/inkplate-departures-gray.bin'
       - 'epdpi-esp/assets/inkplate-christmas-gray.bin'
@@ -19,8 +22,11 @@ on:
     paths:
       - 'firmware/inkplate5v2-bringup/**'
       - 'epdpi-esp/Cargo.toml'
+      - 'epdpi/src/**'
       - 'epdpi-esp/src/inkplate5v2_*.rs'
       - 'epdpi-esp/src/inkplate5v2_bus/**'
+      - 'epdpi-esp/src/inkplate5v2_power/**'
+      - 'epdpi-esp/src/inkplate5v2_timing/**'
       - 'epdpi-esp/assets/inkplate-departures.pbm'
       - 'epdpi-esp/assets/inkplate-departures-gray.bin'
       - 'epdpi-esp/assets/inkplate-christmas-gray.bin'
@@ -78,29 +84,24 @@ jobs:
       - name: Build opt-in logic-only board row diagnostic
         working-directory: firmware/inkplate5v2-bringup
         run: cargo build --release --features board-row-check --bin inkplate5v2-bringup --target xtensa-esp32-none-elf -Zbuild-std=core,alloc
-      - name: Test prepared row handling with simulated hardware
-        run: cargo +stable test -p epdpi-esp --features inkplate-prepared-start
-      - name: Build opt-in prepared-start row diagnostic
+      - name: Test direct scan safeguards with simulated hardware
+        run: cargo +stable test -p epdpi-esp --features inkplate-scan
+      - name: Build validated logic-only pad-count probe
         working-directory: firmware/inkplate5v2-bringup
-        run: bash build-prepared-row-check.sh
-      - name: Test full monochrome dry waveform and shutdown
-        run: cargo +stable test -p epdpi-esp --features inkplate-mono-dry
-      - name: Build opt-in monochrome dry diagnostic
-        working-directory: firmware/inkplate5v2-bringup
-        run: bash build-prepared-row-check.sh mono-dry
-      - name: Build opt-in 240 MHz monochrome dry diagnostic
-        working-directory: firmware/inkplate5v2-bringup
-        run: bash build-prepared-row-check.sh mono-dry-240
-      - name: Test one-shot powered monochrome refresh with simulated hardware
-        run: cargo +stable test -p epdpi-esp --features inkplate-mono-refresh
-      - name: Build opt-in one-shot powered refresh
-        working-directory: firmware/inkplate5v2-bringup
-        run: bash build-prepared-row-check.sh mono-first-refresh
+        run: bash build-prepared-row-check.sh clock-probe
       - name: Test full refresh through EpdDisplay with simulated hardware
         run: cargo +stable test -p epdpi-esp --features inkplate-full-refresh
-      - name: Build the epdpi Christmas framebuffer example
+      - name: Build standard unpatched Inkplate framebuffer example
         working-directory: firmware/inkplate5v2-bringup
         run: bash build-prepared-row-check.sh library-refresh
+      - name: Test full refresh with detailed row profiling
+        run: cargo +stable test -p epdpi-esp --features inkplate-row-profile
+      - name: Build profiled Inkplate framebuffer example
+        working-directory: firmware/inkplate5v2-bringup
+        run: bash build-prepared-row-check.sh library-refresh-profiled
+      - name: Build CPU-only encoder benchmark
+        working-directory: firmware/inkplate5v2-bringup
+        run: bash build-prepared-row-check.sh encoder-bench
       - name: Check ordinary read-only image still builds
         working-directory: firmware/inkplate5v2-diagnostic
         run: cargo build --release --target xtensa-esp32-none-elf -Zbuild-std=core,alloc

@@ -53,8 +53,16 @@ pub async fn idle_before_power<S: Inkplate5v2Signals>(
     Ok(())
 }
 
-/// The vendor's vertical scan start. Call this once per pass, **only
-/// after** the board driver has independently verified panel power.
+/// Vertical scan start. Call once per pass, only after the board
+/// driver has independently verified panel power.
+///
+/// ED052TC4 v2.0 section 6-5 specifies CKV low and high pulse widths
+/// of at least 0.5 us. The vendor inserts delayMicroseconds(0) before
+/// the four rising edges, which still incurs timer-read overhead.
+/// Never depend on incidental GPIO, compiler or timer overhead:
+/// explicitly request 1 us for each of the four low pulses. This
+/// fixed an optical clear failure on the Inkplate 5 Gen 2 (16b0d20).
+/// Actual panel-side pulse widths have not been measured.
 #[maybe_async_cfg::maybe(
     sync(feature = "blocking", keep_self),
     async(not(feature = "blocking"), keep_self)
@@ -67,17 +75,21 @@ pub async fn frame_start<S: Inkplate5v2Signals>(
     pins.set_spv(false).await?;
     pins.busy_wait_us(10);
     pins.set_ckv(false).await?;
+    pins.busy_wait_us(1);
     pins.set_ckv(true).await?;
     pins.busy_wait_us(8);
     pins.set_spv(true).await?;
     pins.busy_wait_us(10);
     pins.set_ckv(false).await?;
+    pins.busy_wait_us(1);
     pins.set_ckv(true).await?;
     pins.busy_wait_us(18);
     pins.set_ckv(false).await?;
+    pins.busy_wait_us(1);
     pins.set_ckv(true).await?;
     pins.busy_wait_us(18);
     pins.set_ckv(false).await?;
+    pins.busy_wait_us(1);
     pins.set_ckv(true).await
 }
 
@@ -87,6 +99,7 @@ pub async fn frame_start<S: Inkplate5v2Signals>(
     sync(feature = "blocking", keep_self),
     async(not(feature = "blocking"), keep_self)
 )]
+#[cfg_attr(feature = "inkplate-scan", inline(always))]
 pub async fn row_start<S: Inkplate5v2Signals>(
     pins: &mut S,
 ) -> Result<(), S::Error> {
@@ -100,6 +113,7 @@ pub async fn row_start<S: Inkplate5v2Signals>(
     sync(feature = "blocking", keep_self),
     async(not(feature = "blocking"), keep_self)
 )]
+#[cfg_attr(feature = "inkplate-scan", inline(always))]
 pub async fn row_end<S: Inkplate5v2Signals>(
     pins: &mut S,
 ) -> Result<(), S::Error> {
@@ -127,106 +141,4 @@ pub async fn frame_end<S: Inkplate5v2Signals>(pins: &mut S) {
 }
 
 #[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-    extern crate std;
-    use super::*;
-    use std::vec;
-    use std::vec::Vec;
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum Event {
-        Le(bool),
-        Ckv(bool),
-        Sph(bool),
-        Spv(bool),
-        Wait(u32),
-    }
-
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    struct Fault;
-
-    #[derive(Default)]
-    struct Fake {
-        events: Vec<Event>,
-        fail_on_spv_low: bool,
-    }
-
-    #[maybe_async_cfg::maybe(
-        sync(feature = "blocking", keep_self),
-        async(not(feature = "blocking"), keep_self)
-    )]
-    impl Inkplate5v2Signals for Fake {
-        type Error = Fault;
-        async fn set_le(&mut self, high: bool) -> Result<(), Fault> {
-            self.events.push(Event::Le(high)); Ok(())
-        }
-        async fn set_ckv(&mut self, high: bool) -> Result<(), Fault> {
-            self.events.push(Event::Ckv(high)); Ok(())
-        }
-        async fn set_sph(&mut self, high: bool) -> Result<(), Fault> {
-            self.events.push(Event::Sph(high)); Ok(())
-        }
-        async fn set_spv(&mut self, high: bool) -> Result<(), Fault> {
-            self.events.push(Event::Spv(high));
-            if !high && self.fail_on_spv_low { return Err(Fault); }
-            Ok(())
-        }
-        fn busy_wait_us(&mut self, us: u32) {
-            self.events.push(Event::Wait(us));
-        }
-    }
-
-    macro_rules! both_modes {
-        ($name:ident, $body:ident) => {
-            #[test]
-            fn $name() {
-                #[cfg(feature = "blocking")]
-                { $body(); }
-                #[cfg(not(feature = "blocking"))]
-                { pollster::block_on($body()); }
-            }
-        };
-    }
-
-    #[maybe_async_cfg::maybe(
-        sync(feature = "blocking", keep_self),
-        async(not(feature = "blocking"), keep_self)
-    )]
-    async fn vendor_frame_and_row_edges_body() {
-        let mut fake = Fake::default();
-        idle_before_power(&mut fake).await.unwrap();
-        frame_start(&mut fake).await.unwrap();
-        row_start(&mut fake).await.unwrap();
-        // I2S DMA transfer occurs here, between row_start and row_end.
-        row_end(&mut fake).await.unwrap();
-        frame_end(&mut fake).await;
-        assert_eq!(fake.events, vec![
-            Event::Le(false), Event::Sph(false), Event::Ckv(false),
-            Event::Ckv(true), Event::Wait(7), Event::Spv(false),
-            Event::Wait(10), Event::Ckv(false), Event::Ckv(true),
-            Event::Wait(8), Event::Spv(true), Event::Wait(10),
-            Event::Ckv(false), Event::Ckv(true), Event::Wait(18),
-            Event::Ckv(false), Event::Ckv(true), Event::Wait(18),
-            Event::Ckv(false), Event::Ckv(true),
-            Event::Sph(false), Event::Ckv(true),
-            Event::Sph(true), Event::Ckv(false), Event::Wait(1),
-            Event::Le(true), Event::Wait(1),
-            Event::Le(false), Event::Wait(1), Event::Wait(230),
-        ]);
-    }
-    both_modes!(vendor_frame_and_row_edges, vendor_frame_and_row_edges_body);
-
-    #[maybe_async_cfg::maybe(
-        sync(feature = "blocking", keep_self),
-        async(not(feature = "blocking"), keep_self)
-    )]
-    async fn expander_failure_stops_frame_sequence_body() {
-        let mut fake = Fake { fail_on_spv_low: true, ..Fake::default() };
-        assert_eq!(frame_start(&mut fake).await, Err(Fault));
-        assert_eq!(fake.events, vec![
-            Event::Ckv(true), Event::Wait(7), Event::Spv(false)
-        ]);
-    }
-    both_modes!(expander_failure_stops_frame_sequence, expander_failure_stops_frame_sequence_body);
-}
+mod tests;

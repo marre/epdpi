@@ -4,14 +4,15 @@ use esp_hal::{
     gpio::{Flex, InputSignal},
     pcnt::{Unit, channel::{CtrlMode, EdgeMode}},
 };
+#[cfg(feature = "clock-probe")]
 use esp_println::println;
 
+#[cfg(feature = "clock-probe")]
 #[derive(Clone, Copy, Debug)]
 pub(super) enum ProbeMode {
-    Ws,
-    Bck,
-    BckEof,
     Reference,
+    Repeat,
+    Frame,
 }
 
 pub(super) struct Capture([Unit<'static>; 5]);
@@ -49,8 +50,7 @@ impl Capture {
     }
 
     pub(super) fn stop(&self) {
-        // Freeze all five channels at once. In Reference the clock can
-        // continue after DMA EOF, so serial pauses skew the readings.
+        // Freeze all five channels at once before reading the counters.
         esp_hal::peripherals::PCNT::regs().ctrl().modify(|_, w| {
             for index in 0..5 {
                 w.cnt_pause_u(index).set_bit();
@@ -59,6 +59,19 @@ impl Capture {
         });
     }
 
+    pub(super) fn sample(&self) -> [i16; 5] {
+        self.stop();
+        self.0.each_ref().map(|unit| unit.counter.get())
+    }
+
+    pub(super) fn restart(&self) {
+        for unit in &self.0 {
+            unit.clear();
+        }
+        self.start();
+    }
+
+    #[cfg(feature = "clock-probe")]
     pub(super) fn report(&self, mode: ProbeMode) {
         self.stop();
         let [cl, sph_low, d0_high, d1_high, le] = self.0.each_ref().map(|unit| unit.counter.get());

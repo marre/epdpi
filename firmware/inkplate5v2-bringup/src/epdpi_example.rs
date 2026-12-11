@@ -18,6 +18,14 @@ pub(super) fn log_scan_timing(timing: FullRefreshTiming) {
         "Panel scan: {} frames; min/max={} / {} us; scan={} us (excludes ramp and shutdown).",
         timing.frames, timing.min_frame_us, timing.max_frame_us, timing.scan_us,
     );
+    println!(
+        "Refresh phases: logic={} us; bias={} us; shutdown={} us; frames={} us; between frames={} us.",
+        timing.logic_prepare_us,
+        timing.bias_prepare_us,
+        timing.shutdown_us,
+        timing.frame_total_us,
+        timing.scan_us.saturating_sub(timing.frame_total_us),
+    );
 }
 
 /// Artwork rendered through the public `EpdDisplay` API in the board example.

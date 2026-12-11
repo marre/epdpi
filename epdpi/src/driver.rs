@@ -5,7 +5,7 @@ use core::marker::PhantomData;
 use crate::error::ValidationError;
 use crate::graphics::{EpdFrameBuffer, Rect};
 use crate::traits::{DriveCode, EpdPanel, EpdParallelBus};
-use crate::waveform::{CLEAR_PASSES, M5Pass, RefreshMode, WaveformEngine};
+use crate::waveform::{CLEAR_PASSES, GrayPass, M5Pass, RefreshMode, WaveformEngine};
 
 /// Builds an [`EpdDisplay`].
 #[derive(Debug)]
@@ -253,6 +253,22 @@ impl<BUS: EpdParallelBus, PANEL: EpdPanel> EpdDisplay<'_, BUS, PANEL> {
                 RefreshMode::M5Text | RefreshMode::M5Fast | RefreshMode::M5Fastest
             )
             .then(|| M5Pass::new::<PANEL>(mode, pass));
+            let gray = match mode {
+                RefreshMode::Quality16 => {
+                    Some(GrayPass::new(PANEL::WAVEFORM_LUT, PANEL::PASSES, pass))
+                }
+                RefreshMode::M5Quality if pass < PANEL::ERASER_PASSES => Some(GrayPass::new(
+                    PANEL::ERASER_LUT,
+                    PANEL::ERASER_PASSES,
+                    pass,
+                )),
+                RefreshMode::M5Quality => Some(GrayPass::new(
+                    PANEL::QUALITY_LUT,
+                    PANEL::QUALITY_PASSES,
+                    pass - PANEL::ERASER_PASSES,
+                )),
+                _ => None,
+            };
             self.bus.start_frame().await?;
             for row in 0..PANEL::HEIGHT as usize {
                 if !rows.contains(&row) {
@@ -273,27 +289,23 @@ impl<BUS: EpdParallelBus, PANEL: EpdPanel> EpdDisplay<'_, BUS, PANEL> {
                         self.scanline,
                     ),
                     RefreshMode::M5Quality if pass < PANEL::ERASER_PASSES => {
-                        WaveformEngine::lut_scanline::<PANEL>(
-                            &self.prev_buffer[range],
-                            PANEL::ERASER_LUT,
-                            PANEL::ERASER_PASSES,
-                            pass,
-                            self.scanline,
-                        );
+                        if let Some(gray) = &gray {
+                            gray.scanline::<PANEL>(&self.prev_buffer[range], self.scanline);
+                        }
                     }
-                    RefreshMode::M5Quality => WaveformEngine::lut_scanline::<PANEL>(
-                        next,
-                        PANEL::QUALITY_LUT,
-                        PANEL::QUALITY_PASSES,
-                        pass - PANEL::ERASER_PASSES,
-                        self.scanline,
-                    ),
+                    RefreshMode::M5Quality | RefreshMode::Quality16 => {
+                        if let Some(gray) = &gray {
+                            gray.scanline::<PANEL>(next, self.scanline);
+                        }
+                    }
                     RefreshMode::M5Text | RefreshMode::M5Fast | RefreshMode::M5Fastest => {
                         if let Some(m5) = &m5 {
                             m5.scanline::<PANEL>(&self.prev_buffer[range], next, self.scanline);
                         }
                     }
-                    _ => WaveformEngine::gray_scanline::<PANEL>(next, pass, self.scanline),
+                    RefreshMode::Clear => {
+                        WaveformEngine::uniform_scanline::<PANEL>(DriveCode::Hold, self.scanline);
+                    }
                 }
                 if !whole_width {
                     WaveformEngine::mask_scanline::<PANEL>(

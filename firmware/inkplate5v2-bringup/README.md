@@ -183,6 +183,58 @@ aggregate separately, and include loop/black-box overhead. No panel
 scan is attempted. This is a microbenchmark, not a measured live
 refresh speedup.
 
+#### Hardware benchmark results
+
+The operator ran the isolated benchmark from revision `00e6749`.
+PSRAM capacity was 4194304 bytes; source size was 460800 bytes. All
+candidates matched the reference across all 720 rows and nine phases,
+including padding and all 65536 four-pixel input combinations. The
+benchmark completed without requesting panel power.
+
+| Trial (us) | Current | Split | Unrolled | Physical 12-bit | Combined setup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 | 535457 | 482635 | 446553 | 552928 | 11879 |
+| 2 | 535458 | 482641 | 446547 | 552930 | 11874 |
+| 3 | 535456 | 482640 | 446549 | 552931 | 11874 |
+| Mean | 535457.0 | 482638.7 | 446549.7 | 552929.7 | 11875.7 |
+
+| Encoder | Mean us/row | Change in elapsed time | Trial range (us) |
+| --- | ---: | ---: | ---: |
+| Current | 82.63 | baseline | 2 |
+| Split | 74.48 | -9.86% | 6 |
+| Unrolled | 68.91 | -16.60% | 6 |
+| Physical 12-bit | 85.33 | +3.26% | 3 |
+
+The split tables reduce per-output work; four-output unrolling further
+reduces loop overhead. The compact physical-shade lookup did not
+outperform the baseline, consistent with the cost of constructing its
+index. These are hypotheses about the mechanism, not instruction-level
+measurements. All three trials were on one board in one benchmark run.
+
+The preferred candidate is the generic split-table unrolled encoder.
+It needs 512 bytes of lookup storage rather than 256 bytes. For generic
+panel widths, a production implementation must handle trailing output
+bytes when the pixel scanline length is not divisible by four; the
+fixed ED052TC4 benchmark has 320 pixel bytes and needs no tail path.
+Preserve existing padding and short-slice semantics and verify against
+the reference for all supported panels and both API modes.
+
+The measured encoding saving is 88907 us per nine-frame workload.
+If that absolute saving transferred to the 3448598 us profiled direct
+refresh unchanged, the projected duration would be about 3359691 us
+(2.58% reduction). This excludes changes in table setup, integration,
+compiler layout, and signal timing. Faster live rows may affect optical
+quality even with identical drive codes. Validate the integrated
+encoder on hardware before adopting it, including native and inverse
+charts and shutdown checks. If faster encoding changes optical quality,
+preserve validated row timing rather than assuming byte equivalence is
+sufficient.
+
+Combined setup measures all experimental tables together; it cannot
+establish the winning encoder's own initialization cost. No live
+refresh improvement or optical equivalence has been demonstrated by
+this CPU-only test. Production encoder remains unchanged.
+
 ## Build and run
 
 Before flashing, follow the [backup and ROM recovery procedure](../../docs/inkplate5v2-recovery.md).

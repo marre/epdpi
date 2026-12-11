@@ -406,6 +406,51 @@ beyond the generic encoder. The benchmark excludes the identical-row
 cache, so representative live-image testing and separate cache
 evaluation remain necessary.
 
+#### Standalone packer hardware results and selection
+
+On revision `4da5d18`, all encoder and packed-layout comparisons
+passed across all rows and phases. No panel power was requested.
+
+| Trial (us) | Legacy | Split | Unrolled | Physical 12-bit | Production | Combined setup |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 551465 | 474539 | 446298 | 552890 | 427827 | 12265 |
+| 2 | 551466 | 474542 | 446298 | 552891 | 427826 | 12264 |
+| 3 | 551468 | 474540 | 446294 | 552890 | 427823 | 12263 |
+
+| Trial (us) | Scalar two-stage | Lookup | Bitwise | Fused | Setup two-stage | Setup fused |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 579741 | 509239 | 586534 | 454603 | 659 | 530 |
+| 2 | 579769 | 509259 | 586532 | 454604 | 653 | 529 |
+| 3 | 579774 | 509243 | 586538 | 454603 | 654 | 527 |
+| Mean | 579761.3 | 509247.0 | 586534.7 | 454603.3 | 655.3 | 528.7 |
+
+The lookup packer saves 70514 us (12.16%) compared with the scalar
+two-stage path and recovers 56.34% of the fused candidate's measured
+saving. The bitwise candidate is 1.17% slower than the scalar path.
+The fused candidate saves an additional 54644 us compared with lookup
+(1.62% of the last full refresh), insufficient to justify a new
+framebuffer-to-DMA bus API at this stage.
+
+Adopt the lookup implementation under the existing
+`pack_inkplate5v2_scanline` name. The table is generated at compile
+time from the original reversal function; no waveform or generic
+encoder duplication is introduced. Retire the unused bitwise and
+fused candidates from the library and retain their source in revision
+`4da5d18`. The current benchmark keeps the old scalar packer as
+its reference and measures the actual production lookup packer.
+The independent host reference also checks padding, lengths and
+untouched output bytes.
+
+The generic combined encoder, row cache, DMA ownership, signal timing
+and repeated-frame scanner are unchanged. Uniform preparation calls
+the same packing helper as before, now using lookup; no uniform
+transport tuning is attempted. If the measured uncached saving
+transferred to the last native refresh unchanged, total time would
+be about 3308678 us, or 2.09% less. This is a projection, not a
+live measurement; repeated-row cache hits may reduce the benefit.
+Validate native and inverse chart quality and shutdown before
+proceeding to cache evaluation.
+
 ## Build and run
 
 Before flashing, follow the [backup and ROM recovery procedure](../../docs/inkplate5v2-recovery.md).

@@ -515,7 +515,7 @@ fn unrolled_gray_pass_preserves_short_slices_and_panel_width_tails() {
         const WIDTH: u32 = WIDTH;
         const HEIGHT: u32 = 1;
         const LINE_PADDING: usize = 3;
-        const WAVEFORM_LUT: &'static [u8] = ED047TC1_LUT;
+        const WAVEFORM_LUT: &'static [u8] = &ED047TC1_LUT;
     }
 
     fn verify<PANEL: EpdPanel>() {

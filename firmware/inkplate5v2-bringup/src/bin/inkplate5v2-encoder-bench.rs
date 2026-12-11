@@ -5,10 +5,7 @@
 use core::hint::black_box;
 
 use epdpi::{Ed052tc4 as P, EpdPanel, waveform::GrayPass};
-use epdpi_esp::i2s_parallel::{
-    InkplateGrayDmaPass, PackError, pack_inkplate5v2_bitwise, pack_inkplate5v2_lookup,
-    pack_inkplate5v2_scanline,
-};
+use epdpi_esp::i2s_parallel::{PackError, pack_i2s1_scanline, pack_inkplate5v2_scanline};
 use esp_backtrace as _;
 use esp_hal::{
     clock::CpuClock, main, psram::Psram,
@@ -135,9 +132,45 @@ fn two_stage(
     assert_eq!(pack(&logical, out), Ok(LINE));
 }
 
-fn fused_stage(fused: &InkplateGrayDmaPass, row: &[u8], out: &mut [u8; LINE]) {
-    let row: &[u8; STRIDE] = row.try_into().expect("native row");
-    fused.encode_row(row, out);
+// Frozen scalar packer for comparing the production lookup implementation.
+const fn reverse_drive_codes(value: u8) -> u8 {
+    ((value & 0x03) << 6)
+        | ((value & 0x0c) << 2)
+        | ((value & 0x30) >> 2)
+        | ((value & 0xc0) >> 6)
+}
+
+fn pack_scalar(
+    logical: &[u8],
+    dma: &mut [u8],
+) -> Result<usize, PackError> {
+    const PIXEL_BYTES: usize = 320;
+    const ROW_BYTES: usize = 336;
+    if logical.len() != ROW_BYTES {
+        return Err(PackError::WrongInkplateScanlineLength);
+    }
+    if dma.len() < ROW_BYTES {
+        return Err(PackError::TooLong);
+    }
+
+    for i in 0..(PIXEL_BYTES / 4) {
+        let base = i * 4;
+        let src = PIXEL_BYTES - 1 - base;
+        // Peripheral emits each four-byte DMA group in [2,3,0,1] order
+        // under esp-hal 1.1. Match Soldered's source's [2,3,0,1] layout.
+        dma[base] = reverse_drive_codes(logical[src - 2]);
+        dma[base + 1] = reverse_drive_codes(logical[src - 3]);
+        dma[base + 2] = reverse_drive_codes(logical[src]);
+        dma[base + 3] = reverse_drive_codes(logical[src - 1]);
+    }
+    // Use deterministic zero padding in normal rows; the vendor also
+    // works with zero padding. The HAL still swaps the trailing words. Keep the helper correct for
+    // nonzero test patterns as well as production zero padding.
+    pack_i2s1_scanline(
+        &logical[PIXEL_BYTES..ROW_BYTES],
+        &mut dma[PIXEL_BYTES..ROW_BYTES],
+    )?;
+    Ok(ROW_BYTES)
 }
 
 fn halt() -> ! {
@@ -235,58 +268,38 @@ fn main() -> ! {
         println!("Trial {}: legacy={} us; split={} us; unrolled={} us; physical-12bit={} us; production={} us; combined table setup={} us.",
             trial + 1, totals[0], totals[1], totals[2], totals[3], totals[4], setup_us);
     }
-    // Compare the actual production logical encoder plus uncached packing
-    // against fused DMA-layout encoding. This does not model descriptor
-    // setup, the transport's identical-row cache or DMA hardware.
+    // Retain a baseline without exposing experimental packers in the library.
     for pass in 0..P::PASSES {
         watchdog.feed();
         let gray = GrayPass::new(P::WAVEFORM_LUT, P::PASSES, pass);
-        let fused = InkplateGrayDmaPass::new(pass);
         for (y, row) in fb.chunks_exact(STRIDE).enumerate() {
             let mut reference = [0xa5; LINE];
             let mut candidate = [0x5a; LINE];
-            two_stage(&gray, row, &mut reference, pack_inkplate5v2_scanline);
-            for (index, name) in ["lookup", "bitwise", "fused"].iter().enumerate() {
-                candidate.fill(0x5a);
-                match index {
-                    0 => two_stage(&gray, row, &mut candidate, pack_inkplate5v2_lookup),
-                    1 => two_stage(&gray, row, &mut candidate, pack_inkplate5v2_bitwise),
-                    _ => fused_stage(&fused, row, &mut candidate),
-                }
-                if candidate != reference {
-                    watchdog.disable();
-                    println!("FAIL: {name} DMA layout, phase={pass}, row={y}");
-                    halt();
-                }
+            two_stage(&gray, row, &mut reference, pack_scalar);
+            two_stage(&gray, row, &mut candidate, pack_inkplate5v2_scanline);
+            if candidate != reference {
+                watchdog.disable();
+                println!("FAIL: production DMA layout, phase={pass}, row={y}");
+                halt();
             }
         }
     }
-    println!("PASS: lookup, bitwise and fused DMA layouts match production encoding plus packing.");
+    println!("PASS: production DMA layout matches legacy scalar packing.");
     for trial in 0..TRIALS {
-        let mut totals = [0u64; 4];
-        let mut setup = [0u64; 2];
+        let mut totals = [0u64; 2];
         for pass in 0..P::PASSES {
             watchdog.feed();
-            let start = Instant::now();
             let gray = GrayPass::new(P::WAVEFORM_LUT, P::PASSES, pass);
-            black_box(&gray);
-            setup[0] += start.elapsed().as_micros();
-            let start = Instant::now();
-            let fused = InkplateGrayDmaPass::new(pass);
-            black_box(&fused);
-            setup[1] += start.elapsed().as_micros();
-            for offset in 0..4 {
-                let index = (trial + pass + offset) % 4;
+            for offset in 0..2 {
+                let index = (trial + pass + offset) % 2;
                 totals[index] += match index {
-                    0 => time_rows(fb, |r, o| two_stage(&gray, r, o, pack_inkplate5v2_scanline)),
-                    1 => time_rows(fb, |r, o| two_stage(&gray, r, o, pack_inkplate5v2_lookup)),
-                    2 => time_rows(fb, |r, o| two_stage(&gray, r, o, pack_inkplate5v2_bitwise)),
-                    _ => time_rows(fb, |r, o| fused_stage(&fused, r, o)),
+                    0 => time_rows(fb, |r, o| two_stage(&gray, r, o, pack_scalar)),
+                    _ => time_rows(fb, |r, o| two_stage(&gray, r, o, pack_inkplate5v2_scanline)),
                 };
             }
         }
-        println!("DMA layout trial {}: two-stage={} us; lookup={} us; bitwise={} us; fused={} us; setup two-stage={} us; setup fused={} us.",
-            trial + 1, totals[0], totals[1], totals[2], totals[3], setup[0], setup[1]);
+        println!("DMA layout trial {}: legacy scalar={} us; production lookup={} us.",
+            trial + 1, totals[0], totals[1]);
     }
     watchdog.disable();
     println!("PASS: encoder benchmark complete; no panel power requested.");

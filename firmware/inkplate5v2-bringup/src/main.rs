@@ -387,12 +387,6 @@ fn main() -> ! {
             let timeout = Duration::from_secs(2);
             #[cfg(feature = "library-refresh")]
             let timeout = {
-                esp_println::println!("Individual-row cache: {}.",
-                    if epdpi_esp::inkplate5v2_bus::INDIVIDUAL_ROW_CACHE_ENABLED {
-                        "ENABLED"
-                    } else {
-                        "DISABLED"
-                    });
                 esp_println::println!("Starting armed EpdDisplay refresh.");
                 Duration::from_secs(10)
             };
@@ -475,8 +469,6 @@ fn main() -> ! {
             let final_snapshot = bus.inspect();
             watchdog.disable();
             epdpi_example::log_scan_timing(bus.full_refresh_timing());
-            let (hits, packs) = bus.row_cache_counts();
-            esp_println::println!("Row preparations (including uniform): hits={hits}; packed={packs}.");
             match &final_snapshot {
                 Ok(snapshot) => {
                     log_snapshot(*snapshot);
@@ -525,9 +517,6 @@ fn main() -> ! {
                 let final_snapshot = bus.inspect();
                 watchdog.disable();
                 epdpi_example::log_scan_timing(bus.full_refresh_timing());
-                let (total_hits, total_packs) = bus.row_cache_counts();
-                esp_println::println!("Row preparations (including uniform): hits={}; packed={}.",
-                    total_hits.saturating_sub(hits), total_packs.saturating_sub(packs));
                 match final_snapshot {
                     Ok(snapshot) => {
                         log_snapshot(snapshot);

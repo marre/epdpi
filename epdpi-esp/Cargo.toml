@@ -42,8 +42,6 @@ inkplate-scan = ["inkplate-row-diagnostic"]
 inkplate-full-refresh = ["inkplate-scan", "inkplate-bias-diagnostic"]
 # Compatibility name for the previously tested feature.
 inkplate-direct-full-refresh = ["inkplate-full-refresh"]
-# Temporary A/B experiment: always pack individual grayscale rows.
-inkplate-no-row-cache = ["inkplate-full-refresh"]
 defmt = ["dep:defmt", "epdpi/defmt"]
 # Classic ESP32 I2S1 8-bit parallel DMA transmitter.
 esp32 = ["dep:esp-hal", "esp-hal/esp32"]

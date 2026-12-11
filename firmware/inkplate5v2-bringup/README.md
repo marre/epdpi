@@ -554,6 +554,74 @@ SHA-256 checksum. Confirm different image hashes and the expected
 serial policy and counts before comparing timings. No timing constants,
 DMA configuration or uniform-frame path are changed.
 
+#### Corrected cache comparison and production decision
+
+The operator confirmed the duplicate measurements came from flashing
+the cached image twice. They then flashed the correct uncached image
+from the original A/B experiment (`9ca816b`), before the diagnostic
+counters were introduced. The following comparison uses the first,
+confirmed cached set and the corrected uncached set.
+
+| Workload / measurement (us) | Cached | Uncached |
+| --- | ---: | ---: |
+| Native full refresh | 3349163 | 3304148 |
+| Native scan | 2417473 | 2373906 |
+| Native uniform frames | 1501675 | 1501879 |
+| Native image frames | 914446 | 870737 |
+| Native row preparation | 444493 | 441063 |
+| Native staging | 138483 | 91395 |
+| Native transport | 165266 | 172028 |
+| Native latch | 63812 | 60292 |
+| Inverse full refresh | 3346023 | 3302467 |
+| Inverse scan | 2417734 | 2374211 |
+| Inverse uniform frames | 1501731 | 1501937 |
+| Inverse image frames | 914646 | 870969 |
+| Inverse row preparation | 444711 | 441613 |
+| Inverse staging | 138370 | 91184 |
+| Inverse transport | 165254 | 172235 |
+| Inverse latch | 63715 | 59320 |
+| Christmas full refresh | 3347616 | 3304165 |
+| Christmas scan | 2416000 | 2374019 |
+| Christmas uniform frames | 1501653 | 1501881 |
+| Christmas image frames | 913025 | 870881 |
+| Christmas row preparation | 444145 | 440851 |
+| Christmas staging | 136350 | 91752 |
+| Christmas transport | 166279 | 172044 |
+| Christmas latch | 63565 | 60397 |
+
+All three corrected runs completed 58 frames (49 uniform and nine
+drawing), with 6480 individual rows. Each reported PCAL INPUT0=0x00,
+OUTPUT0=0xC0, DIR0=0xC7, OUTPUT1=0xFE, DIR1=0xFE, PWR_GOOD=LOW,
+and CLOCK_GATE=OFF. The inverse verified the framebuffer record.
+No explicit optical assessment or physical rail measurement was
+supplied. Uncached minimum/maximum frame durations were
+30634/96834 us (native), 30634/97038 us (inverse), and
+30634/96857 us (Christmas).
+
+Removing individual-row caching reduced staging by 47088 us
+(34.00%), 47186 us (34.10%), and 44598 us (32.71%) respectively.
+Full refreshes improved by 45015 us (1.34%), 43556 us (1.30%), and
+43451 us (1.30%). The comparison and copy costs evidently outweigh
+the avoided pack operations on these workloads, but the measurements
+do not isolate those costs or establish a hit rate.
+
+Remove the cache field, all cache comparison/copy logic, temporary
+A/B features, counters and build variant. Keep the ELF checksum
+output for future experiments. Prepare every individual row and
+size the descriptor as before on a cache miss. The final simplified
+implementation also packs once per repeated frame rather than
+reusing a packed row across frames, so it differs slightly from the
+tested uncached build (at most 49 additional row packs per refresh).
+Within each repeated frame the existing immutable DMA buffer and
+descriptor are still reused for all 720 rows. Do not change the
+uniform scanner, signal guards, deadlines or power sequencing.
+Retest the final production path on the native and inverse charts
+and check optical quality before transport optimization.
+
+The historical A/B commands above are retained as experiment
+provenance and are no longer available on the current revision.
+Use the normal `library-refresh` build for subsequent tests.
+
 ## Build and run
 
 Before flashing, follow the [backup and ROM recovery procedure](../../docs/inkplate5v2-recovery.md).

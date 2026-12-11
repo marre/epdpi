@@ -58,6 +58,30 @@ dwell and 50 ms post-sleep guard. Preserve these and the validated
 waveforms. The remaining refresh time includes framebuffer recording
 after power-off; it has not yet been measured directly.
 
+### Uniform versus image frames
+
+The operator reported a successful native chart refresh with the frame-group
+instrumentation at `de96e23`, with verified shutdown.
+
+| Measurement | Result |
+| --- | ---: |
+| Full refresh | 3392076 us |
+| Panel scan | 2461322 us |
+| Uniform frames (49) | 1501860 us |
+| Image frames (9) | 958314 us |
+| Logic preparation | 57474 us |
+| Bias preparation | 67164 us |
+| Shutdown | 715321 us |
+
+Uniform frames averaged 30.65 ms and image frames 106.48 ms. Individual
+row profiling measures preparation (including framebuffer access and
+encoding), DMA staging, prepared transport, and latching. It adds
+timestamp overhead to the individual row path, so compare these
+measurements against the uninstrumented baseline rather than treating
+them as exact physical timing. Uniform frames using the accelerated
+transport are excluded from the individual row counters; a transport
+that falls back to individual writes will include those rows.
+
 ## Build and run
 
 Before flashing, follow the [backup and ROM recovery procedure](../../docs/inkplate5v2-recovery.md).

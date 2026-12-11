@@ -536,3 +536,65 @@ epd_test!(
     refresh_dirty_shows_what_was_drawn_then_forgets_it,
     refresh_dirty_shows_what_was_drawn_then_forgets_it_body
 );
+
+struct CustomCleanPanel;
+
+impl EpdPanel for CustomCleanPanel {
+    const WIDTH: u32 = 32;
+    const HEIGHT: u32 = 2;
+    const LINE_PADDING: usize = 2;
+    const WAVEFORM_LUT: &'static [u8] = &[1; 16];
+    const CLEAR_SEQUENCE: &'static [(DriveCode, usize)] = &[
+        (DriveCode::Lighten, 1),
+        (DriveCode::Darken, 2),
+        (DriveCode::Hold, 1),
+        (DriveCode::Lighten, 1),
+    ];
+    const POST_REFRESH_CODE: DriveCode = DriveCode::Skip;
+}
+
+#[maybe_async_cfg::maybe(
+    sync(feature = "blocking", keep_self),
+    async(not(feature = "blocking"), keep_self)
+)]
+async fn custom_clean_and_idle_sequences_body() {
+    type Panel = CustomCleanPanel;
+    let mut prev = vec![0u8; Panel::FB_BYTES];
+    let mut line = vec![0u8; Panel::SCANLINE_BYTES];
+    let mut data = vec![0xA5u8; Panel::FB_BYTES];
+    let fb = EpdFrameBuffer::<Panel>::new(&mut data).unwrap();
+
+    for mode in [RefreshMode::Clear, RefreshMode::Quality16] {
+        let mut display = EpdDisplayBuilder::<Panel>::new()
+            .build(RecordingBus::default(), &mut prev, &mut line)
+            .unwrap();
+        if mode == RefreshMode::Clear {
+            display.clear().await.unwrap();
+        } else {
+            display.refresh(&fb, mode).await.unwrap();
+        }
+        let bus = display.release();
+        let mut codes = vec![0xAA, 0x55, 0x55, 0, 0xAA];
+        if mode == RefreshMode::Quality16 {
+            codes.push(0x55);
+        }
+        codes.push(0xFF);
+        assert_eq!(frames(&bus), codes.len());
+        assert_eq!(bus.lines.len(), codes.len() * Panel::HEIGHT as usize);
+        assert_eq!(bus.events.first(), Some(&BusEvent::Power(true)));
+        assert_eq!(bus.events.last(), Some(&BusEvent::Power(false)));
+        for (rows, code) in bus.lines.chunks_exact(Panel::HEIGHT as usize).zip(codes) {
+            for row in rows {
+                assert!(row[..Panel::SCANLINE_PIXEL_BYTES].iter().all(|&b| b == code));
+                assert!(row[Panel::SCANLINE_PIXEL_BYTES..].iter().all(|&b| b == 0));
+            }
+        }
+        let expected = if mode == RefreshMode::Clear { 0xFF } else { 0xA5 };
+        assert!(prev.iter().all(|&b| b == expected));
+    }
+}
+
+epd_test!(
+    custom_clean_and_idle_sequences,
+    custom_clean_and_idle_sequences_body
+);

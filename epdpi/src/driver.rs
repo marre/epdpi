@@ -104,12 +104,9 @@ impl<BUS: EpdParallelBus, PANEL: EpdPanel> EpdDisplay<'_, BUS, PANEL> {
         WaveformEngine::uniform_scanline::<PANEL>(code, self.scanline);
         let line = &self.scanline[..PANEL::SCANLINE_BYTES];
         for _ in 0..passes {
-            self.bus.start_frame().await?;
-            for _ in 0..PANEL::HEIGHT {
-                self.bus.write_scanline(line).await?;
-                self.bus.next_row().await?;
-            }
-            self.bus.end_frame().await?;
+            self.bus
+                .write_repeated_frame(line, PANEL::HEIGHT as usize)
+                .await?;
         }
         Ok(())
     }

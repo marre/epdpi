@@ -536,3 +536,86 @@ epd_test!(
     refresh_dirty_shows_what_was_drawn_then_forgets_it,
     refresh_dirty_shows_what_was_drawn_then_forgets_it_body
 );
+
+#[derive(Default)]
+struct RepeatedFrameBus {
+    inner: RecordingBus,
+    repeated: Vec<(Vec<u8>, usize)>,
+}
+
+#[maybe_async_cfg::maybe(
+    sync(feature = "blocking", keep_self),
+    async(not(feature = "blocking"), keep_self)
+)]
+impl EpdParallelBus for RepeatedFrameBus {
+    type Error = core::convert::Infallible;
+
+    async fn set_power(&mut self, on: bool) -> Result<(), Self::Error> {
+        self.inner.set_power(on).await
+    }
+
+    async fn start_frame(&mut self) -> Result<(), Self::Error> {
+        self.inner.start_frame().await
+    }
+
+    async fn write_scanline(&mut self, data: &[u8]) -> Result<(), Self::Error> {
+        self.inner.write_scanline(data).await
+    }
+
+    async fn next_row(&mut self) -> Result<(), Self::Error> {
+        self.inner.next_row().await
+    }
+
+    async fn end_frame(&mut self) -> Result<(), Self::Error> {
+        self.inner.end_frame().await
+    }
+
+    async fn write_repeated_frame(&mut self, data: &[u8], rows: usize) -> Result<(), Self::Error> {
+        self.repeated.push((data.to_vec(), rows));
+        self.inner.write_repeated_frame(data, rows).await
+    }
+}
+
+#[maybe_async_cfg::maybe(
+    sync(feature = "blocking", keep_self),
+    async(not(feature = "blocking"), keep_self)
+)]
+async fn uniform_frames_dispatch_to_bus_override_body() {
+    let mut prev = vec![0u8; P::FB_BYTES];
+    let mut line = vec![0u8; P::SCANLINE_BYTES];
+    let mut data = vec![0xA5u8; P::FB_BYTES];
+    let fb = EpdFrameBuffer::<P>::new(&mut data).unwrap();
+
+    let mut reference = EpdDisplayBuilder::<P>::new()
+        .build(RecordingBus::default(), &mut prev, &mut line)
+        .unwrap();
+    reference.refresh(&fb, RefreshMode::Quality16).await.unwrap();
+    let reference = reference.release();
+
+    let mut display = EpdDisplayBuilder::<P>::new()
+        .build(RepeatedFrameBus::default(), &mut prev, &mut line)
+        .unwrap();
+    display.refresh(&fb, RefreshMode::Quality16).await.unwrap();
+    let bus = display.release();
+
+    assert_eq!(bus.inner.events, reference.events);
+    assert_eq!(bus.inner.lines, reference.lines);
+    assert_eq!(bus.repeated.len(), 2 * CLEAR_PASSES + 1);
+    for (index, (data, rows)) in bus.repeated.iter().enumerate() {
+        assert_eq!(*rows, ROWS);
+        let code = if index < CLEAR_PASSES {
+            0x55
+        } else if index < 2 * CLEAR_PASSES {
+            0xAA
+        } else {
+            0
+        };
+        assert!(data[..P::SCANLINE_PIXEL_BYTES].iter().all(|&b| b == code));
+        assert!(data[P::SCANLINE_PIXEL_BYTES..].iter().all(|&b| b == 0));
+    }
+}
+
+epd_test!(
+    uniform_frames_dispatch_to_bus_override,
+    uniform_frames_dispatch_to_bus_override_body
+);

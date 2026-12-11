@@ -175,4 +175,20 @@ pub trait EpdParallelBus {
 
     /// Ends the vertical scan and lets the panel drivers settle.
     async fn end_frame(&mut self) -> Result<(), Self::Error>;
+
+    /// Write one complete frame with the same scanline on every row.
+    ///
+    /// The default preserves the regular frame/row protocol. A transport
+    /// may override this to reuse immutable DMA data and descriptors, but
+    /// must keep the same gate/latch sequence, row count, settle and error
+    /// handling as its ordinary frame implementation.
+    async fn write_repeated_frame(&mut self, data: &[u8], rows: usize) -> Result<(), Self::Error> {
+        self.start_frame().await?;
+        for _ in 0..rows {
+            self.write_scanline(data).await?;
+            self.next_row().await?;
+        }
+        self.end_frame().await
+    }
 }
+

@@ -26,6 +26,13 @@ pub(super) fn log_scan_timing(timing: FullRefreshTiming) {
         timing.frame_total_us,
         timing.scan_us.saturating_sub(timing.frame_total_us),
     );
+    println!(
+        "Frame groups: uniform={} frames / {} us; image={} frames / {} us.",
+        timing.uniform_frames,
+        timing.uniform_frame_us,
+        timing.frames.saturating_sub(timing.uniform_frames),
+        timing.frame_total_us.saturating_sub(timing.uniform_frame_us),
+    );
 }
 
 /// Artwork rendered through the public `EpdDisplay` API in the board example.

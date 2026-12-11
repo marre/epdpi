@@ -780,6 +780,8 @@ fn epdpi_quality_refresh_runs_complete_frames_twice_and_releases_the_panel() {
     assert_eq!(timing.frames, 58);
     assert_eq!(timing.uniform_frames, 49);
     assert_eq!(timing.frames - timing.uniform_frames, 9);
+    assert_eq!(timing.profiled_rows, 9 * INKPLATE5V2_ROWS);
+    assert!(timing.row_prepare_us + timing.row_stage_us + timing.row_transport_us + timing.row_latch_us <= timing.frame_total_us);
     assert!(timing.uniform_frame_us <= timing.frame_total_us);
     assert!(timing.frame_total_us <= timing.scan_us);
     assert!(timing.max_frame_us >= timing.min_frame_us);

@@ -324,6 +324,54 @@ espflash flash --monitor target/inkplate5v2-encoder-bench.elf
 Uniform-frame performance work is deferred until the grayscale
 optimization sequence is concluded.
 
+#### Fused DMA-layout benchmark results
+
+The operator ran the CPU-only benchmark at revision `b593d43`.
+PSRAM capacity was 4194304 bytes; the 460800-byte source covered
+720 rows and nine waveform phases. All candidates matched the legacy
+encoder, and the fused DMA layout matched production encoding followed
+by packing across all source rows and phases. No panel power was
+requested.
+
+| Trial (us) | Legacy | Split | Unrolled | Physical 12-bit | Production | Combined setup |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 543264 | 492281 | 446567 | 553174 | 427751 | 12311 |
+| 2 | 543264 | 492279 | 446565 | 553173 | 427742 | 12316 |
+| 3 | 543269 | 492279 | 446561 | 553173 | 427744 | 12315 |
+| Mean | 543265.7 | 492279.7 | 446564.3 | 553173.3 | 427745.7 | 12314.0 |
+
+The integrated generic encoder reduces elapsed time by 21.26% relative
+to the legacy encoder and by 4.21% relative to the experimental unrolled
+implementation within this benchmark. Retain the combined generic
+encoder for ordinary logical scanlines.
+
+| Trial (us) | Two-stage | Fused | Setup two-stage | Setup fused |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 580152 | 454232 | 647 | 497 |
+| 2 | 580191 | 454221 | 648 | 491 |
+| 3 | 580147 | 454232 | 646 | 493 |
+| Mean | 580163.3 | 454228.3 | 647.0 | 493.7 |
+
+Fused encoding reduces combined elapsed time by 125935 us (21.71%),
+from 89.53 to 70.10 us per row. Table initialization is also about
+153 us shorter across all nine phases. These are three trials on
+one board with a deterministic synthetic input, not a population test.
+
+If the absolute saving transferred to the latest 3379192 us native
+refresh unchanged, the projected duration would be 3253257 us
+(3.73% reduction). This is only a projection. The benchmark excludes
+the identical-row cache, descriptor sizing, transfer and latch
+operations. Cache behavior on real images, code generation, extra
+dispatch and row cadence may change the result.
+
+The fused implementation merits an opt-in live grayscale path.
+Keep the generic logical encoder, and leave the uniform-frame path
+unchanged. Any direct DMA integration must preserve buffer ownership,
+single-use preparation, fault shutdown, and cache invalidation when
+switching between logical and packed rows. Verify exact DMA bytes,
+native/inverse optical quality and timing before enabling by default.
+No live-path changes or powered test are implied by this benchmark.
+
 ## Build and run
 
 Before flashing, follow the [backup and ROM recovery procedure](../../docs/inkplate5v2-recovery.md).

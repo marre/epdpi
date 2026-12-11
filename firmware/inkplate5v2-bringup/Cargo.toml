@@ -16,12 +16,18 @@ name = "inkplate5v2-dma-check"
 path = "src/bin/inkplate5v2-dma-check.rs"
 required-features = ["dma-check"]
 
+[[bin]]
+name = "inkplate5v2-encoder-bench"
+path = "src/bin/inkplate5v2-encoder-bench.rs"
+required-features = ["encoder-bench"]
+
 [features]
 default = []
 library-refresh = ["board-row-check", "dep:epdpi", "epdpi-esp/inkplate-full-refresh"]
 # Historical spelling; both names build the same stock-HAL example.
 direct-library-refresh = ["library-refresh"]
 dma-check = []
+encoder-bench = ["dep:epdpi"]
 board-row-check = ["epdpi-esp/inkplate-row-diagnostic"]
 clock-probe = ["board-row-check", "epdpi-esp/inkplate-scan"]
 # Historical name for the validated full-frame logic-only probe.

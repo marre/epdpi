@@ -142,6 +142,47 @@ display behavior. Compiler settings can affect software-driven signal
 timing even though explicit delay constants are unchanged. The new
 builds are not yet hardware validated.
 
+### Compiler optimization results
+
+Operator ran both speed-optimized native chart builds on `4439349`.
+All 58 frames completed and shutdown was verified. Optical equivalence
+was not explicitly reported. The size-optimized comparator is the
+direct framebuffer run on `4c7f2d3`.
+
+| Measurement (us) | Size (s) | Level 2 | Level 3 |
+| --- | ---: | ---: | ---: |
+| Full refresh | 3448598 | 3429245 | 3414891 |
+| Uniform frames | 1499972 | 1483686 | 1455528 |
+| Image frames | 1017737 | 1015203 | 1027703 |
+| Row preparation | 525175 | 528007 | 531585 |
+| DMA staging | 165137 | 162147 | 166541 |
+| Transport | 172866 | 165553 | 173885 |
+
+No meaningful grayscale improvement was demonstrated. Keep size
+optimization as the default. The alternative builds remain available.
+
+### CPU-only encoder benchmark
+
+After a verified panel shutdown, flash the standalone benchmark. It
+runs automatically and does not configure panel GPIO, I2C, I2S or DMA.
+Do not start from a dirty or uncertain power state.
+
+```sh
+bash build-prepared-row-check.sh encoder-bench
+espflash flash --monitor target/inkplate5v2-encoder-bench.elf
+```
+
+At 240 MHz and release optimization s it compares the existing GrayPass
+encoder with split lookup tables, four-output unrolling and an
+ED052TC4-specific 12-bit physical-shade lookup table (4096 bytes).
+All candidates must match every reference output byte over all nine
+phases, including padding. The PSRAM source covers all 65536 four-pixel
+input combinations plus pseudo-random data. Three timed trials rotate
+variant order. Times exclude table creation, which is reported in
+aggregate separately, and include loop/black-box overhead. No panel
+scan is attempted. This is a microbenchmark, not a measured live
+refresh speedup.
+
 ## Build and run
 
 Before flashing, follow the [backup and ROM recovery procedure](../../docs/inkplate5v2-recovery.md).

@@ -414,6 +414,12 @@ pub struct FullRefreshTiming {
     pub uniform_frames: usize,
     /// Accumulated duration of completed uniform frames.
     pub uniform_frame_us: u64,
+    /// Time before vertical start spent verifying live rails, for completed uniform frames.
+    pub uniform_rail_check_us: u64,
+    /// Time in vertical start, including SPV I2C operations, for completed uniform frames.
+    pub uniform_gate_us: u64,
+    /// Time in the uniform sender (including staging, callbacks and fallback if used).
+    pub uniform_sender_us: u64,
     /// Number of individually transmitted rows measured.
     pub profiled_rows: usize,
     /// Time between the preceding frame/row boundary and the next write.
@@ -427,6 +433,8 @@ pub struct FullRefreshTiming {
     pub row_latch_us: u64,
     #[cfg(feature = "inkplate-row-profile")]
     row_boundary_us: Option<u64>,
+    #[cfg(feature = "inkplate-row-profile")]
+    frame_rail_check_us: u64,
     scan_start_us: u64,
     frame_start_us: u64,
 }
@@ -1145,6 +1153,11 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             self.emergency_off().await;
             return health;
         }
+        #[cfg(feature = "inkplate-row-profile")]
+        if self.scan_deadline_us.is_some() {
+            self.full_refresh_timing.frame_rail_check_us = self.power.now_us()
+                .saturating_sub(self.full_refresh_timing.frame_start_us);
+        }
         let result = self.start_frame_inner().await;
         #[cfg(feature = "inkplate-row-profile")]
         if result.is_ok() && self.scan_deadline_us.is_some() {
@@ -1180,6 +1193,17 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             return Err(Inkplate5v2BusError::ScanTimedOut);
         }
 
+        #[cfg(feature = "inkplate-row-profile")]
+        let (rail_us, gate_us) = {
+            let timing = &self.full_refresh_timing;
+            let rail = timing.frame_rail_check_us;
+            let gate = timing.row_boundary_us.map_or(0, |end| {
+                end.saturating_sub(timing.frame_start_us).saturating_sub(rail)
+            });
+            (rail, gate)
+        };
+        #[cfg(feature = "inkplate-row-profile")]
+        let sender_started = self.power.now_us();
         let mut completed = 0usize;
         let mut signals = Signals {
             power: &mut self.power, pins: &mut self.pins,
@@ -1227,6 +1251,8 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                 return Err(error);
             }
         }
+        #[cfg(feature = "inkplate-row-profile")]
+        let sender_us = self.power.now_us().saturating_sub(sender_started);
         // Checks the overall deadline again, verifies the completed row
         // count, settles the frame and records the existing timing fields.
         let before = self.full_refresh_timing.frame_total_us;
@@ -1234,6 +1260,12 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         if result.is_ok() && self.scan_deadline_us.is_some() {
             let timing = &mut self.full_refresh_timing;
             timing.uniform_frames += 1;
+            #[cfg(feature = "inkplate-row-profile")]
+            {
+                timing.uniform_rail_check_us += rail_us;
+                timing.uniform_gate_us += gate_us;
+                timing.uniform_sender_us += sender_us;
+            }
             timing.uniform_frame_us = timing.uniform_frame_us.saturating_add(
                 timing.frame_total_us.saturating_sub(before),
             );

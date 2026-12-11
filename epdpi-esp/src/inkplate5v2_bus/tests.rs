@@ -161,17 +161,21 @@ use embedded_hal::delay::DelayNs;
 use embedded_hal_async::delay::DelayNs;
 
 #[derive(Default)]
-struct FakeDelay(u64);
+struct FakeDelay(Cell<u64>, bool);
 
 impl PowerDelay for FakeDelay {
-    fn now_us(&self) -> u64 { self.0 / 1000 }
+    fn now_us(&self) -> u64 {
+        let ns = self.0.get();
+        if self.1 { self.0.set(ns + 1000); }
+        ns / 1000
+    }
 }
 #[maybe_async_cfg::maybe(
     sync(feature = "blocking", keep_self),
     async(not(feature = "blocking"), keep_self)
 )]
 impl DelayNs for FakeDelay {
-    async fn delay_ns(&mut self, ns: u32) { self.0 += u64::from(ns); }
+    async fn delay_ns(&mut self, ns: u32) { self.0.set(self.0.get() + u64::from(ns)); }
 }
 
 #[derive(Default)]
@@ -334,9 +338,13 @@ impl Inkplate5v2Dma for FakeTx {
 }
 
 fn bus_with_i2c(i2c: FakeI2c) -> Inkplate5v2Bus<FakeTx, FakeI2c, FakeDelay, FakePin> {
+    bus_with_i2c_and_delay(i2c, FakeDelay::default())
+}
+
+fn bus_with_i2c_and_delay(i2c: FakeI2c, delay: FakeDelay) -> Inkplate5v2Bus<FakeTx, FakeI2c, FakeDelay, FakePin> {
     Inkplate5v2Bus::new(
         FakeTx::default(),
-        Inkplate5v2Power::new(i2c, FakeDelay::default()),
+        Inkplate5v2Power::new(i2c, delay),
         Inkplate5v2DirectPins {
             le: FakePin::default(),
             ckv: FakePin::default(),
@@ -757,7 +765,9 @@ fn epdpi_quality_refresh_runs_complete_frames_twice_and_releases_the_panel() {
     let mut i2c = FakeI2c::fresh();
     i2c.pgood_requires_pullup = true;
     i2c.pgood_releases_in_sleep = true;
-    let bus = bus_with_i2c(i2c).with_full_refresh();
+    // Advance the fake monotonic clock on each timestamp read so phase
+    // accounting is exercised with nonzero elapsed time on both refreshes.
+    let bus = bus_with_i2c_and_delay(i2c, FakeDelay(Cell::new(0), true)).with_full_refresh();
     let mut current = std::vec![0; Ed052tc4::FB_BYTES];
     let mut previous = std::vec![0; Ed052tc4::FB_BYTES];
     let mut line = [0; INKPLATE5V2_ROW_BYTES];
@@ -783,11 +793,18 @@ fn epdpi_quality_refresh_runs_complete_frames_twice_and_releases_the_panel() {
     #[cfg(feature = "inkplate-row-profile")]
     {
         assert_eq!(timing.profiled_rows, 9 * INKPLATE5V2_ROWS);
+        assert_eq!(timing.uniform_rail_check_us, 49);
+        assert_eq!(timing.uniform_gate_us, 49);
+        assert!(timing.uniform_sender_us >= 49);
+        assert!(timing.uniform_rail_check_us + timing.uniform_gate_us + timing.uniform_sender_us <= timing.uniform_frame_us);
         assert!(timing.row_prepare_us + timing.row_stage_us + timing.row_transport_us + timing.row_latch_us <= timing.frame_total_us);
     }
     #[cfg(not(feature = "inkplate-row-profile"))]
     {
         assert_eq!(timing.profiled_rows, 0);
+        assert_eq!(timing.uniform_rail_check_us, 0);
+        assert_eq!(timing.uniform_gate_us, 0);
+        assert_eq!(timing.uniform_sender_us, 0);
         assert_eq!(timing.row_prepare_us, 0);
         assert_eq!(timing.row_stage_us, 0);
         assert_eq!(timing.row_transport_us, 0);

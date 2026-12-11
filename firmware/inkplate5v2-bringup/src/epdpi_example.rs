@@ -35,6 +35,17 @@ pub(super) fn log_scan_timing(timing: FullRefreshTiming) {
     );
     #[cfg(feature = "library-refresh-profiled")]
     println!(
+        "Uniform phases: rail check={} us; vertical start={} us; sender={} us; other={} us.",
+        timing.uniform_rail_check_us,
+        timing.uniform_gate_us,
+        timing.uniform_sender_us,
+        timing.uniform_frame_us
+            .saturating_sub(timing.uniform_rail_check_us)
+            .saturating_sub(timing.uniform_gate_us)
+            .saturating_sub(timing.uniform_sender_us),
+    );
+    #[cfg(feature = "library-refresh-profiled")]
+    println!(
         "Individual rows: count={}; prepare={} us; stage={} us; transport={} us; latch={} us.",
         timing.profiled_rows,
         timing.row_prepare_us,

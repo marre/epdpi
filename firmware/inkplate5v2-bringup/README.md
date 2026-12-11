@@ -742,6 +742,71 @@ low guards, latch timing, power sequence, bounded polling and shutdown
 checks. Do not equate logic readbacks with physical timing or rail
 measurements.
 
+## Uniform-frame investigation: separate safety cost from scanning
+
+The 653189 us difference at b8ca5c0 is an end-to-end frame-group
+comparison, not a pure I2S comparison. Rust's start_frame records time
+before verify_live_rails; the vendor trace begins immediately before
+vscan_start, after einkOn and buffer/descriptor setup. Both include the
+230 us settle. Both use 720 rows of 336 bytes, nominal 16 MHz BCK, and
+49 uniform frames (48 conditioning and one final idle). Vendor clean()
+prepares the descriptor once per cleaning group; Rust once per frame.
+Neither packs grayscale pixels per uniform row.
+
+The existing guarded vendor control (ffeb29b) cleared correctly at
+about 19925 us/frame versus 17572 us for its unguarded control. The
+older guarded Rust dry scanner ran at 23348–23467 us/frame; the
+7224989 traces showed about 23906 us/frame plus 6135 us between frames
+and about 1656 us of gate start. Cached SPV reduced gate start to
+728 us, but did not solve optical cleaning; the four CKV low guards
+were the actual correction (16b0d20). Do not remove any guards or
+repeat the padding, SOSF, clock or added-gap experiments.
+
+The current Rust pre-frame verification performs 14 individual I2C
+register reads (PGOOD, ten expander reads, ENABLE, INT1 and INT2).
+The pinned esp-hal I2C config defaults to 100 kHz. At 36 SCL clocks
+per one-byte combined register read, this alone accounts for a nominal
+5.04 ms/frame, before START/STOP and software overhead. The two SPV
+read-modify-writes add a nominal 1.26 ms within vertical start.
+These are estimates, not measured bus timings. The previous 6.1 ms
+gap is consistent with the safety checks now inside the frame timer.
+
+The Rust uniform sender and pinned Soldered UtilI2S::sendDataI2S
+both reset TX/FIFO/DMA, configure burst mode and the descriptor link,
+start DMA, drive SPH/CKV and poll EOF for each row. Rust additionally
+clears pending flags before start, checks descriptor errors, reads
+frame/row clocks for bounded timeouts, invokes generic pin callbacks,
+uses three explicit latch guards, counts rows and stops at frame end.
+Do not remove those checks or assume compiler overhead without
+measurement. The old unguarded dry result is not a powered target.
+
+First experiment: use the existing optional profiling build, now
+reporting uniform rail check, vertical start, sender (staging through
+last row and transport cleanup) and residual frame overhead (including
+settle). It adds only frame-level timestamps and counters; the standard
+build has no added timing reads, and no signal, power, timeout or
+encoder behavior changes. The measured sender includes the ordinary
+row fallback if a transport does not support repeated frames. Compare
+rail-excluded frame time against the guarded vendor reference, and
+compare standard/profiling builds as a whole; instrumentation may
+perturb timing. The new numbers are not yet hardware validated.
+
+```sh
+bash build-prepared-row-check.sh library-refresh-profiled
+espflash flash --monitor target/inkplate5v2-library-profiled.elf
+```
+
+Arm `ARM DIRECT LIBRARY NATIVE`, then `ARM DIRECT NATIVE INVERT` only
+following the verified first shutdown. Record both Uniform phases lines,
+Frame groups, full scan, shutdown and optical observations. Stop on
+any fault or unverified shutdown. For the uninstrumented control use
+the standard build below. The next localized optimization candidate
+is reducing I2C overhead without dropping checks, for example paired
+register reads or a supported faster I2C rate; verify device and board
+constraints and isolate changes before testing. If sender time dominates
+the residual gap, profile the existing sender in small samples before
+changing register or GPIO operations. No alternate scanner is needed.
+
 ## Build and run
 
 Before flashing, follow the [backup and ROM recovery procedure](../../docs/inkplate5v2-recovery.md).

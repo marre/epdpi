@@ -408,6 +408,10 @@ pub struct FullRefreshTiming {
     pub shutdown_us: u64,
     /// Sum of completed frame durations, excluding work between frames.
     pub frame_total_us: u64,
+    /// Number of completed uniform frames (cleaning and final idle).
+    pub uniform_frames: usize,
+    /// Accumulated duration of completed uniform frames.
+    pub uniform_frame_us: u64,
     scan_start_us: u64,
     frame_start_us: u64,
 }
@@ -1191,7 +1195,16 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         }
         // Checks the overall deadline again, verifies the completed row
         // count, settles the frame and records the existing timing fields.
-        self.end_frame().await
+        let before = self.full_refresh_timing.frame_total_us;
+        let result = self.end_frame().await;
+        if result.is_ok() && self.scan_deadline_us.is_some() {
+            let timing = &mut self.full_refresh_timing;
+            timing.uniform_frames += 1;
+            timing.uniform_frame_us = timing.uniform_frame_us.saturating_add(
+                timing.frame_total_us.saturating_sub(before),
+            );
+        }
+        result
     }
 
     async fn write_scanline(&mut self, data: &[u8]) -> Result<(), Self::Error> {

@@ -9,11 +9,10 @@ case "${1:-direct-stop-probe}" in
     clock-probe|direct-stop-probe) feature=clock-probe; image=inkplate5v2-direct-stop-probe.elf ;;
     library-refresh) feature=library-refresh; image=inkplate5v2-library-christmas.elf; opt_level=s ;;
     library-refresh-profiled) feature=library-refresh-profiled; image=inkplate5v2-library-profiled.elf; opt_level=s ;;
-    library-refresh-profiled-fast-i2c) feature=library-refresh-profiled-fast-i2c; image=inkplate5v2-library-profiled-fast-i2c.elf; opt_level=s ;;
     library-refresh-o2) feature=library-refresh; image=inkplate5v2-library-o2.elf; opt_level=2 ;;
     library-refresh-o3) feature=library-refresh; image=inkplate5v2-library-o3.elf; opt_level=3 ;;
     direct-library-refresh) feature=direct-library-refresh; image=inkplate5v2-direct-library-christmas.elf ;;
-    *) printf 'Usage: %s [encoder-bench|clock-probe|direct-stop-probe|library-refresh|library-refresh-profiled|library-refresh-profiled-fast-i2c|library-refresh-o2|library-refresh-o3|direct-library-refresh]\n' "$0" >&2; exit 2 ;;
+    *) printf 'Usage: %s [encoder-bench|clock-probe|direct-stop-probe|library-refresh|library-refresh-profiled|library-refresh-o2|library-refresh-o3|direct-library-refresh]\n' "$0" >&2; exit 2 ;;
 esac
 if [[ -n "$opt_level" ]]; then
     export CARGO_PROFILE_RELEASE_OPT_LEVEL="$opt_level"

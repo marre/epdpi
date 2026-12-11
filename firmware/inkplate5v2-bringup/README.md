@@ -904,9 +904,9 @@ is digital feasibility evidence, not a measured SCL waveform, analog
 rail verification, or a uniform-sender benchmark. The temporary
 logic-only build is now retired; its source remains in dabd1ee4.
 
-### Powered Fast-mode comparison
+### Powered Fast-mode comparison (historical, 618838b)
 
-The next temporary build library-refresh-profiled-fast-i2c uses the
+The temporary build library-refresh-profiled-fast-i2c used the
 same profiled native/inverse firmware, release size optimization,
 scan deadlines, watchdog, power preflight, rail verification,
 waveform, CKV and latch guards and shutdown path. Only the requested
@@ -917,8 +917,8 @@ verified shutdown; a bus failure can prevent software from verifying
 that the panel is off. Do not attach external I2C peripherals during
 this test. Use the verified backup/recovery procedure.
 
-After CI and independent review pass, build the existing 100 kHz
-control and the new 400 kHz comparison from the same commit:
+Historical comparison procedure (the temporary build is retired):
+from 618838b, build the 100 kHz control and 400 kHz comparison:
 
 ```sh
 bash build-prepared-row-check.sh library-refresh-profiled
@@ -950,6 +950,73 @@ estimated wire-time saving is about 274 ms across all 58 frames,
 not a measured improvement. Promotion requires successful optical
 and digital validation; remove the comparison feature after deciding.
 
+### Powered Fast-mode result and promotion (618838b, 2026-12-11)
+
+All three CI workflows and independent Codex review passed on 618838b.
+The operator confirmed the boot banner requested 400 kHz and reported
+good optical results for the native chart and its inverse. Both
+completed 58 frames (49 uniform and nine drawing), 6480 individual
+rows and verified digital shutdown. The inverse also verified the
+framebuffer record on the same bus.
+
+| Measurement (us) | 100 kHz native | 400 kHz native | 400 kHz inverse |
+| --- | ---: | ---: | ---: |
+| Full refresh | 3295972 | 2923714 | 2923363 |
+| Panel scan | 2366394 | 2070383 | 2070707 |
+| Uniform frames | 1496714 | 1246866 | 1246901 |
+| Uniform rail check | 284227 | 83604 | 83603 |
+| Uniform vertical start | 74375 | 24856 | 24850 |
+| Uniform sender | 1126362 | 1126624 | 1126655 |
+| Uniform other | 11750 | 11782 | 11793 |
+| Image frames | 868373 | 822227 | 822500 |
+| Logic preparation | 56813 | 25568 | 24855 |
+| Bias preparation | 66538 | 44144 | 44181 |
+| Shutdown | 715420 | 692809 | 692809 |
+| Individual row prepare | 444875 | 444185 | 444395 |
+| Individual row stage | 92588 | 92782 | 92730 |
+| Individual row transport | 166318 | 165709 | 165648 |
+| Individual row latch | 62696 | 63921 | 64059 |
+
+The native comparison is against the earlier 5a5dcd5 profiled control,
+not a new same-commit 100 kHz run. The same source-level refresh path
+and size optimization were used, but build layout and run conditions
+can differ. Full refresh improved by 372258 us (11.29%), panel scan
+by 296011 us (12.51%) and uniform frames by 249848 us (16.69%).
+Uniform rail check and vertical initialization saved 200623 and
+49519 us respectively. The sender changed by only +262 us (0.023%).
+Logic preparation, bias preparation and shutdown also benefited.
+The 400 kHz native and inverse uniform totals differ by only 35 us.
+
+Promote 400 kHz for the library-refresh firmware family, including
+the optional profiling build. Remove the temporary Cargo feature,
+ELF build command and redundant CI build. Unrelated diagnostic
+firmware retains 100 kHz. The library still accepts caller-owned I2C;
+there is no change to its API, generic architecture, timing guards,
+DMA sender, rail checks, transaction timeout, deadlines or waveform.
+Applications targeting this board may request 400 kHz explicitly
+when all devices and board wiring permit it. The operator's results
+support this board configuration, not electrical certification of
+all units or external peripherals.
+
+Run the normal unprofiled library-refresh build after green CI and
+review to verify the promoted configuration. Confirm the 400 kHz
+boot banner, native/inverse optical quality and verified shutdown.
+No separate temporary Fast-mode ELF is needed. The unprofiled
+400 kHz build has not yet been hardware validated.
+
+The remaining uniform scan cost at 400 kHz is 25.446 ms/frame,
+or 23.740 ms/frame excluding live rail checks. The historical
+guarded vendor control took about 19.925 ms/frame; the residual
+rail-excluded difference is about 3.815 ms/frame (187 ms over
+49 frames). This is an approximate comparison with different
+instrumentation and frame/descriptor boundaries. The sender takes
+22.992 ms/frame, about 31.93 us per row including one-time staging
+and cleanup. Further I2C caching or paired reads now have much
+smaller potential savings. Investigate the existing uniform sender
+and HAL microsecond delay overhead next, using small sampled phase
+measurements before changing timing or register operations. Keep
+the four vertical CKV low guards and all three row latch guards.
+
 ## Build and run
 
 Before flashing, follow the [backup and ROM recovery procedure](../../docs/inkplate5v2-recovery.md).
@@ -963,7 +1030,10 @@ espflash flash --monitor target/inkplate5v2-library-christmas.elf
 
 The previous `direct-library-refresh` build name is an alias with the
 historical output filename. The standard build selects
-`esp32,inkplate-full-refresh` in epdpi-esp.
+`esp32,inkplate-full-refresh` in epdpi-esp and requests 400 kHz I2C.
+The optional profiled build also requests 400 kHz. Use only a bus
+whose attached devices and wiring support Fast-mode; the example
+assumes the onboard devices without external Qwiic peripherals.
 
 After the serial prompt, enter one of the following commands:
 

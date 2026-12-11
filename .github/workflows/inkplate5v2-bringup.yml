@@ -99,9 +99,6 @@ jobs:
       - name: Build profiled Inkplate framebuffer example
         working-directory: firmware/inkplate5v2-bringup
         run: bash build-prepared-row-check.sh library-refresh-profiled
-      - name: Build profiled Fast-mode I2C comparison
-        working-directory: firmware/inkplate5v2-bringup
-        run: bash build-prepared-row-check.sh library-refresh-profiled-fast-i2c
       - name: Build CPU-only encoder benchmark
         working-directory: firmware/inkplate5v2-bringup
         run: bash build-prepared-row-check.sh encoder-bench

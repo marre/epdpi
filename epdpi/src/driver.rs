@@ -66,36 +66,11 @@ impl<PANEL: EpdPanel> EpdDisplayBuilder<PANEL> {
             bus,
             prev_buffer,
             scanline,
-            gray_row_buffer: None,
             // Never manufacture a default VCOM for an unknown panel.
             // ED052TC4 is factory calibrated; no fixed VCOM is provided.
             vcom_mv: self.vcom_mv.or(PANEL::VCOM_MV),
             _panel: PhantomData,
         })
-    }
-
-    /// Like [`Self::build`], but stages each Quality16 source row into a
-    /// caller-owned scratch buffer before grayscale encoding.
-    ///
-    /// The scratch buffer must hold at least [`EpdPanel::FB_STRIDE_BYTES`]
-    /// bytes. Place it in fast internal memory when the framebuffer is in
-    /// external RAM. No allocation or change to the encoded waveform occurs.
-    pub fn build_with_gray_row_buffer<'a, BUS: EpdParallelBus>(
-        self,
-        bus: BUS,
-        prev_buffer: &'a mut [u8],
-        scanline: &'a mut [u8],
-        gray_row_buffer: &'a mut [u8],
-    ) -> Result<EpdDisplay<'a, BUS, PANEL>, ValidationError> {
-        if gray_row_buffer.len() < PANEL::FB_STRIDE_BYTES {
-            return Err(ValidationError::BufferTooSmall {
-                required: PANEL::FB_STRIDE_BYTES,
-                provided: gray_row_buffer.len(),
-            });
-        }
-        let mut display = self.build(bus, prev_buffer, scanline)?;
-        display.gray_row_buffer = Some(&mut gray_row_buffer[..PANEL::FB_STRIDE_BYTES]);
-        Ok(display)
     }
 }
 
@@ -104,7 +79,6 @@ pub struct EpdDisplay<'a, BUS, PANEL> {
     bus: BUS,
     prev_buffer: &'a mut [u8],
     scanline: &'a mut [u8],
-    gray_row_buffer: Option<&'a mut [u8]>,
     vcom_mv: Option<i16>,
     _panel: PhantomData<PANEL>,
 }
@@ -344,18 +318,7 @@ impl<BUS: EpdParallelBus, PANEL: EpdPanel> EpdDisplay<'_, BUS, PANEL> {
                             gray.scanline::<PANEL>(&self.prev_buffer[range], self.scanline);
                         }
                     }
-                    RefreshMode::Quality16 => {
-                        if let Some(gray) = &gray {
-                            let source = if let Some(scratch) = self.gray_row_buffer.as_deref_mut() {
-                                scratch.copy_from_slice(next);
-                                &*scratch
-                            } else {
-                                next
-                            };
-                            gray.scanline::<PANEL>(source, self.scanline);
-                        }
-                    }
-                    RefreshMode::M5Quality => {
+                    RefreshMode::M5Quality | RefreshMode::Quality16 => {
                         if let Some(gray) = &gray {
                             gray.scanline::<PANEL>(next, self.scanline);
                         }

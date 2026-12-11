@@ -95,23 +95,52 @@ with verified shutdown. Total refresh was 3450986 us; uniform frames
 | Prepared transport | 167427 |
 | Latch | 62290 |
 
-The new optional SRAM staging experiment uses the same encoder and
-waveform with a caller-owned 640-byte scratch row. Build the two
-variants at the same revision and compare native chart timings and
-optical quality:
+### SRAM staging experiment (negative result)
+
+On revision `4c7f2d3`, both native chart refreshes completed all 58
+frames and verified shutdown. The operator ran the direct framebuffer
+build and the optional 640-byte internal SRAM staging build.
+
+| Measurement (us) | Direct | SRAM staging |
+| --- | ---: | ---: |
+| Full refresh | 3448598 | 3453603 |
+| Panel scan | 2518901 | 2523959 |
+| Uniform frames (49) | 1499972 | 1496790 |
+| Image frames (9) | 1017737 | 1025990 |
+| Row preparation | 525175 | 526823 |
+| DMA staging | 165137 | 166064 |
+| Transport | 172866 | 171615 |
+| Latch | 56992 | 61113 |
+
+No benefit was demonstrated in this single A/B comparison. Copying
+each source row may offset faster reads from SRAM. This does not isolate
+PSRAM latency from encoding cost. The scratch-buffer API, feature and
+associated firmware have been removed; the experiment remains in Git
+history. The operator did not explicitly report optical quality for
+these two runs.
+
+### Compiler optimization experiment
+
+The standard release build uses size optimization (`s`).
+The alternative build modes override only Cargo's release optimization
+level to 2 or 3 for the same firmware feature set. Fat LTO, codegen-units,
+waveform, power-management constants and detailed profiling are unchanged.
+Separate ELF names avoid accidentally flashing the wrong variant.
 
 ```sh
 bash build-prepared-row-check.sh library-refresh
-espflash flash --monitor target/inkplate5v2-library-christmas.elf
-# ARM DIRECT LIBRARY NATIVE; save the log and close the monitor.
-bash build-prepared-row-check.sh sram-row-staging
-espflash flash --monitor target/inkplate5v2-sram-row-staging.elf
-# ARM DIRECT LIBRARY NATIVE; save the log.
+bash build-prepared-row-check.sh library-refresh-o2
+bash build-prepared-row-check.sh library-refresh-o3
 ```
 
-The standard build remains the default. The experiment is not yet
-hardware validated. Keep the release optimization settings identical
-for this comparison.
+Flash each ELF separately, run ARM DIRECT LIBRARY NATIVE, and save
+the timings and optical observations. The standard ELF is
+`target/inkplate5v2-library-christmas.elf`; the alternatives are
+`target/inkplate5v2-library-o2.elf` and
+`target/inkplate5v2-library-o3.elf`. Stop on any failure or unexpected
+display behavior. Compiler settings can affect software-driven signal
+timing even though explicit delay constants are unchanged. The new
+builds are not yet hardware validated.
 
 ## Build and run
 

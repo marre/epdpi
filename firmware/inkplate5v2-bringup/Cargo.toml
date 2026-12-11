@@ -21,8 +21,6 @@ default = []
 library-refresh = ["board-row-check", "dep:epdpi", "epdpi-esp/inkplate-full-refresh"]
 # Historical spelling; both names build the same stock-HAL example.
 direct-library-refresh = ["library-refresh"]
-# Experimental SRAM staging, preserving the existing waveform and row encoder.
-sram-row-staging = ["library-refresh"]
 dma-check = []
 board-row-check = ["epdpi-esp/inkplate-row-diagnostic"]
 clock-probe = ["board-row-check", "epdpi-esp/inkplate-scan"]

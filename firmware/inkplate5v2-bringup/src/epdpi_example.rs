@@ -154,21 +154,7 @@ where
     B::Error: Debug,
 {
     let mut scanline = [0; Ed052tc4::SCANLINE_BYTES];
-    #[cfg(feature = "sram-row-staging")]
-    let mut scratch = [0; Ed052tc4::FB_STRIDE_BYTES];
-    #[cfg(feature = "sram-row-staging")]
-    let built = {
-        println!("Grayscale row source: internal SRAM staging.");
-        EpdDisplayBuilder::<P>::new().build_with_gray_row_buffer(
-            bus, previous, &mut scanline, &mut scratch,
-        )
-    };
-    #[cfg(not(feature = "sram-row-staging"))]
-    let built = {
-        println!("Grayscale row source: direct framebuffer.");
-        EpdDisplayBuilder::<P>::new().build(bus, previous, &mut scanline)
-    };
-    let mut display = match built {
+    let mut display = match EpdDisplayBuilder::<P>::new().build(bus, previous, &mut scanline) {
         Ok(display) => display,
         Err(error) => {
             println!("EpdDisplay setup failed: {error:?}");

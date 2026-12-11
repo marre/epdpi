@@ -33,6 +33,14 @@ pub(super) fn log_scan_timing(timing: FullRefreshTiming) {
         timing.frames.saturating_sub(timing.uniform_frames),
         timing.frame_total_us.saturating_sub(timing.uniform_frame_us),
     );
+    println!(
+        "Individual rows: count={}; prepare={} us; stage={} us; transport={} us; latch={} us.",
+        timing.profiled_rows,
+        timing.row_prepare_us,
+        timing.row_stage_us,
+        timing.row_transport_us,
+        timing.row_latch_us,
+    );
 }
 
 /// Artwork rendered through the public `EpdDisplay` API in the board example.

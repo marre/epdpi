@@ -192,3 +192,50 @@ epd_test!(
     unsupported_ed052tc4_modes_fail_before_power_or_record_changes,
     unsupported_ed052tc4_modes_fail_before_power_or_record_changes_body
 );
+
+#[test]
+fn gray_row_buffer_rejects_short_scratch() {
+    let mut previous = vec![0; P::FB_BYTES];
+    let mut line = [0; P::SCANLINE_BYTES];
+    let mut scratch = [0; P::FB_STRIDE_BYTES - 1];
+    let result = EpdDisplayBuilder::<P>::new().build_with_gray_row_buffer(
+        RecordingBus::default(), &mut previous, &mut line, &mut scratch,
+    );
+    assert!(matches!(result, Err(ValidationError::BufferTooSmall {
+        required: 640, provided: 639,
+    })));
+}
+
+#[maybe_async_cfg::maybe(
+    sync(feature = "blocking", keep_self),
+    async(not(feature = "blocking"), keep_self)
+)]
+async fn staged_gray_rows_match_direct_refresh_body() {
+    let mut current = vec![0; P::FB_BYTES];
+    let mut fb = EpdFrameBuffer::<P>::new(&mut current).unwrap();
+    // Distinct shades across both axes catch stale rows and pixel reordering.
+    for y in 0..P::HEIGHT {
+        for x in 0..P::WIDTH {
+            fb.set_pixel(x, y, ((x + 3 * y) % 16) as u8);
+        }
+    }
+    let mut previous = vec![0xff; P::FB_BYTES];
+    let mut staged_previous = vec![0xff; P::FB_BYTES];
+    let mut line = [0; P::SCANLINE_BYTES];
+    let mut scratch = [0xa5; P::FB_STRIDE_BYTES + 1];
+    let mut direct = EpdDisplayBuilder::<P>::new()
+        .build(RecordingBus::default(), &mut previous, &mut line).unwrap();
+    direct.refresh(&fb, RefreshMode::Quality16).await.unwrap();
+    let direct = direct.release();
+    let mut staged = EpdDisplayBuilder::<P>::new().build_with_gray_row_buffer(
+        RecordingBus::default(), &mut staged_previous, &mut line, &mut scratch,
+    ).unwrap();
+    staged.refresh(&fb, RefreshMode::Quality16).await.unwrap();
+    let staged = staged.release();
+    assert_eq!(direct.events, staged.events);
+    assert!(direct.lines == staged.lines, "staging changed waveform bytes");
+    assert!(previous == staged_previous);
+    assert_eq!(scratch[P::FB_STRIDE_BYTES], 0xa5);
+}
+
+epd_test!(staged_gray_rows_match_direct_refresh, staged_gray_rows_match_direct_refresh_body);

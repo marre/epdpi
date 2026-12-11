@@ -255,6 +255,59 @@ impl WaveformEngine {
     }
 }
 
+/// Precomputed two-pixel drive codes for one grayscale waveform phase.
+/// Separate high and low tables eliminate the per-output shift. Encode
+/// four output bytes per iteration, with a scalar tail for other widths.
+/// No allocation or panel-specific assumptions.
+#[doc(hidden)]
+pub struct GrayPass {
+    high: [u8; 256],
+    low: [u8; 256],
+}
+
+impl GrayPass {
+    /// Build the same mapping as WaveformEngine::lut_scanline.
+    pub fn new(lut: &[u8], passes: usize, pass: usize) -> Self {
+        let mut codes = [0; 16];
+        for (level, code) in codes.iter_mut().enumerate() {
+            *code = lut.get(level * passes + pass).copied().unwrap_or(0);
+        }
+        let mut high = [0; 256];
+        let mut low = [0; 256];
+        for (byte, (hi, lo)) in high.iter_mut().zip(low.iter_mut()).enumerate() {
+            let pair = (codes[byte >> 4] << 2) | codes[byte & 15];
+            *hi = pair << 4;
+            *lo = pair;
+        }
+        Self { high, low }
+    }
+
+    /// Convert a full Gray4 row, preserving pixel order and zero padding.
+    pub fn scanline<PANEL: EpdPanel>(&self, row: &[u8], out: &mut [u8]) {
+        let count = PANEL::SCANLINE_PIXEL_BYTES.min(out.len()).min(row.len() / 2);
+        let pixels = &mut out[..count];
+        let source = &row[..count * 2];
+        let mut dst_chunks = pixels.chunks_exact_mut(4);
+        let mut src_chunks = source.chunks_exact(8);
+        for (dst, src) in dst_chunks.by_ref().zip(src_chunks.by_ref()) {
+            dst[0] = self.high[usize::from(src[0])] | self.low[usize::from(src[1])];
+            dst[1] = self.high[usize::from(src[2])] | self.low[usize::from(src[3])];
+            dst[2] = self.high[usize::from(src[4])] | self.low[usize::from(src[5])];
+            dst[3] = self.high[usize::from(src[6])] | self.low[usize::from(src[7])];
+        }
+        // Both chunks cover the same number of pixels. Preserve the old
+        // behavior for partial input/output, including untouched bytes.
+        for (dst, src) in dst_chunks
+            .into_remainder()
+            .iter_mut()
+            .zip(src_chunks.remainder().chunks_exact(2))
+        {
+            *dst = self.high[usize::from(src[0])] | self.low[usize::from(src[1])];
+        }
+        clear_padding::<PANEL>(out);
+    }
+}
+
 /// The per-pass tables for the M5GFX modes that drive only the pixel pairs that need it
 /// ([`RefreshMode::M5Text`], [`M5Fast`](RefreshMode::M5Fast), [`M5Fastest`](RefreshMode::M5Fastest)).
 ///

@@ -778,6 +778,10 @@ fn epdpi_quality_refresh_runs_complete_frames_twice_and_releases_the_panel() {
     }
     let timing = bus.full_refresh_timing();
     assert_eq!(timing.frames, 58);
+    assert_eq!(timing.uniform_frames, 49);
+    assert_eq!(timing.frames - timing.uniform_frames, 9);
+    assert!(timing.uniform_frame_us <= timing.frame_total_us);
+    assert!(timing.frame_total_us <= timing.scan_us);
     assert!(timing.max_frame_us >= timing.min_frame_us);
     assert!(timing.scan_us >= timing.max_frame_us);
     assert!(bus.power().pmic_fault_snapshot().awake_off_verified);

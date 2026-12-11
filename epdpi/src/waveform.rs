@@ -268,11 +268,13 @@ impl WaveformEngine {
 }
 
 /// Precomputed two-pixel drive codes for one grayscale waveform phase.
-/// The table is built once per frame instead of looking up four levels
-/// for every output byte. No allocation or panel-specific assumptions.
+/// Separate high and low tables eliminate the per-output shift. Encode
+/// four output bytes per iteration, with a scalar tail for other widths.
+/// No allocation or panel-specific assumptions.
 #[doc(hidden)]
 pub struct GrayPass {
-    pairs: [u8; 256],
+    high: [u8; 256],
+    low: [u8; 256],
 }
 
 impl GrayPass {
@@ -282,20 +284,35 @@ impl GrayPass {
         for (level, code) in codes.iter_mut().enumerate() {
             *code = lut.get(level * passes + pass).copied().unwrap_or(0);
         }
-        let mut pairs = [0; 256];
-        for (byte, pair) in pairs.iter_mut().enumerate() {
-            *pair = (codes[byte >> 4] << 2) | codes[byte & 15];
+        let mut high = [0; 256];
+        let mut low = [0; 256];
+        for (byte, (hi, lo)) in high.iter_mut().zip(low.iter_mut()).enumerate() {
+            let pair = (codes[byte >> 4] << 2) | codes[byte & 15];
+            *hi = pair << 4;
+            *lo = pair;
         }
-        Self { pairs }
+        Self { high, low }
     }
 
     /// Convert a full Gray4 row, preserving pixel order and zero padding.
     pub fn scanline<PANEL: EpdPanel>(&self, row: &[u8], out: &mut [u8]) {
-        for (dst, src) in out.iter_mut().take(PANEL::SCANLINE_PIXEL_BYTES)
-            .zip(row.chunks_exact(2))
+        let count = PANEL::SCANLINE_PIXEL_BYTES.min(out.len()).min(row.len() / 2);
+        let pixels = &mut out[..count];
+        let source = &row[..count * 2];
+        let mut dst_chunks = pixels.chunks_exact_mut(4);
+        let mut src_chunks = source.chunks_exact(8);
+        for (dst, src) in dst_chunks.by_ref().zip(src_chunks.by_ref()) {
+            dst[0] = self.high[usize::from(src[0])] | self.low[usize::from(src[1])];
+            dst[1] = self.high[usize::from(src[2])] | self.low[usize::from(src[3])];
+            dst[2] = self.high[usize::from(src[4])] | self.low[usize::from(src[5])];
+            dst[3] = self.high[usize::from(src[6])] | self.low[usize::from(src[7])];
+        }
+        // Both chunks cover the same number of pixels. Preserve the old
+        // behavior for partial input/output, including untouched bytes.
+        for (dst, src) in dst_chunks.into_remainder().iter_mut()
+            .zip(src_chunks.remainder().chunks_exact(2))
         {
-            *dst = (self.pairs[usize::from(src[0])] << 4)
-                | self.pairs[usize::from(src[1])];
+            *dst = self.high[usize::from(src[0])] | self.low[usize::from(src[1])];
         }
         clear_padding::<PANEL>(out);
     }

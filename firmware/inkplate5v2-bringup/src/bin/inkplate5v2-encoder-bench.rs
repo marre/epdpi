@@ -19,7 +19,42 @@ const STRIDE: usize = P::FB_STRIDE_BYTES;
 const PIXEL_BYTES: usize = P::SCANLINE_PIXEL_BYTES;
 const LINE: usize = P::SCANLINE_BYTES;
 const TRIALS: usize = 3;
-const NAMES: [&str; 4] = ["current", "split", "unrolled", "physical-12bit"];
+const NAMES: [&str; 5] = ["legacy", "split", "unrolled", "physical-12bit", "production"];
+
+// Freeze the original implementation to retain a meaningful baseline.
+struct LegacyGrayPass {
+    pairs: [u8; 256],
+}
+
+impl LegacyGrayPass {
+    /// Build the same mapping as WaveformEngine::lut_scanline.
+    fn new(lut: &[u8], passes: usize, pass: usize) -> Self {
+        let mut codes = [0; 16];
+        for (level, code) in codes.iter_mut().enumerate() {
+            *code = lut.get(level * passes + pass).copied().unwrap_or(0);
+        }
+        let mut pairs = [0; 256];
+        for (byte, pair) in pairs.iter_mut().enumerate() {
+            *pair = (codes[byte >> 4] << 2) | codes[byte & 15];
+        }
+        Self { pairs }
+    }
+
+    /// Convert a full Gray4 row, preserving pixel order and zero padding.
+    fn scanline<PANEL: EpdPanel>(&self, row: &[u8], out: &mut [u8]) {
+        for (dst, src) in out.iter_mut().take(PANEL::SCANLINE_PIXEL_BYTES)
+            .zip(row.chunks_exact(2))
+        {
+            *dst = (self.pairs[usize::from(src[0])] << 4)
+                | self.pairs[usize::from(src[1])];
+        }
+        let end = PANEL::SCANLINE_BYTES.min(out.len());
+        let start = PANEL::SCANLINE_PIXEL_BYTES.min(end);
+        out[start..end].fill(0);
+    }
+}
+
+
 
 struct Tables {
     high: [u8; 256],
@@ -127,7 +162,8 @@ fn main() -> ! {
     // Validate all pixels and all padding bytes in every phase before timing.
     for pass in 0..P::PASSES {
         watchdog.feed();
-        let gray = GrayPass::new(P::WAVEFORM_LUT, P::PASSES, pass);
+        let gray = LegacyGrayPass::new(P::WAVEFORM_LUT, P::PASSES, pass);
+        let production = GrayPass::new(P::WAVEFORM_LUT, P::PASSES, pass);
         let tables = Tables::new(pass);
         for (y, row) in fb.chunks_exact(STRIDE).enumerate() {
             let mut reference = [0xa5; LINE];
@@ -138,7 +174,8 @@ fn main() -> ! {
                 match name {
                     1 => tables.split(row, &mut candidate),
                     2 => tables.unrolled(row, &mut candidate),
-                    _ => tables.physical(row, &mut candidate),
+                    3 => tables.physical(row, &mut candidate),
+                    _ => production.scanline::<P>(row, &mut candidate),
                 }
                 if candidate != reference {
                     watchdog.disable();
@@ -148,32 +185,35 @@ fn main() -> ! {
             }
         }
     }
-    println!("PASS: all candidates match current encoder across all phases and rows.");
+    println!("PASS: all candidates match legacy encoder across all phases and rows.");
 
     for trial in 0..TRIALS {
-        let mut totals = [0u64; 4];
+        let mut totals = [0u64; NAMES.len()];
         let mut setup_us = 0u64;
         for pass in 0..P::PASSES {
             watchdog.feed();
             let start = Instant::now();
-            let gray = GrayPass::new(P::WAVEFORM_LUT, P::PASSES, pass);
+            let gray = LegacyGrayPass::new(P::WAVEFORM_LUT, P::PASSES, pass);
+            let production = GrayPass::new(P::WAVEFORM_LUT, P::PASSES, pass);
             let tables = Tables::new(pass);
             black_box(&gray);
+            black_box(&production);
             black_box(&tables);
             setup_us += start.elapsed().as_micros();
             // Rotate the order to reduce systematic cache/order bias.
-            for offset in 0..4 {
-                let index = (trial + pass + offset) % 4;
+            for offset in 0..NAMES.len() {
+                let index = (trial + pass + offset) % NAMES.len();
                 totals[index] += match index {
                     0 => time_rows(fb, |r, o| gray.scanline::<P>(r, o)),
                     1 => time_rows(fb, |r, o| tables.split(r, o)),
                     2 => time_rows(fb, |r, o| tables.unrolled(r, o)),
-                    _ => time_rows(fb, |r, o| tables.physical(r, o)),
+                    3 => time_rows(fb, |r, o| tables.physical(r, o)),
+                    _ => time_rows(fb, |r, o| production.scanline::<P>(r, o)),
                 };
             }
         }
-        println!("Trial {}: current={} us; split={} us; unrolled={} us; physical-12bit={} us; combined table setup={} us.",
-            trial + 1, totals[0], totals[1], totals[2], totals[3], setup_us);
+        println!("Trial {}: legacy={} us; split={} us; unrolled={} us; physical-12bit={} us; production={} us; combined table setup={} us.",
+            trial + 1, totals[0], totals[1], totals[2], totals[3], totals[4], setup_us);
     }
     watchdog.disable();
     println!("PASS: encoder benchmark complete; no panel power requested.");

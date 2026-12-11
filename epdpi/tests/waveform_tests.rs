@@ -507,3 +507,44 @@ fn precomputed_gray_pass_matches_scalar_for_every_four_pixel_combination() {
     verify::<P>(P::ERASER_LUT, P::ERASER_PASSES);
     verify::<P>(P::QUALITY_LUT, P::QUALITY_PASSES);
 }
+
+#[test]
+fn unrolled_gray_pass_preserves_short_slices_and_panel_width_tails() {
+    struct TailPanel<const WIDTH: u32>;
+    impl<const WIDTH: u32> EpdPanel for TailPanel<WIDTH> {
+        const WIDTH: u32 = WIDTH;
+        const HEIGHT: u32 = 1;
+        const LINE_PADDING: usize = 3;
+        const WAVEFORM_LUT: &'static [u8] = ED047TC1_LUT;
+    }
+
+    fn verify<PANEL: EpdPanel>() {
+        let row: Vec<u8> = (0..PANEL::FB_STRIDE_BYTES + 3)
+            .map(|i| (i * 73 + 19) as u8)
+            .collect();
+        for pass in 0..PANEL::PASSES {
+            let table = GrayPass::new(PANEL::WAVEFORM_LUT, PANEL::PASSES, pass);
+            for input_len in 0..=row.len() {
+                for output_len in 0..=PANEL::SCANLINE_BYTES + 3 {
+                    let mut expected = vec![0xa5; output_len];
+                    let mut actual = expected.clone();
+                    WaveformEngine::lut_scanline::<PANEL>(
+                        &row[..input_len], PANEL::WAVEFORM_LUT,
+                        PANEL::PASSES, pass, &mut expected,
+                    );
+                    table.scanline::<PANEL>(&row[..input_len], &mut actual);
+                    assert_eq!(actual, expected,
+                        "width={}, pass={pass}, input={input_len}, output={output_len}",
+                        PANEL::WIDTH);
+                }
+            }
+        }
+    }
+
+    // All four possible output-byte remainders, including multiple
+    // complete unrolled groups, plus odd input and clipped padding.
+    verify::<TailPanel<32>>();
+    verify::<TailPanel<36>>();
+    verify::<TailPanel<40>>();
+    verify::<TailPanel<44>>();
+}

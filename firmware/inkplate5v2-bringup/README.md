@@ -233,7 +233,14 @@ sufficient.
 Combined setup measures all experimental tables together; it cannot
 establish the winning encoder's own initialization cost. No live
 refresh improvement or optical equivalence has been demonstrated by
-this CPU-only test. Production encoder remains unchanged.
+this CPU-only test. Production encoder was unchanged at the time of this benchmark.
+
+The subsequent generic GrayPass implementation combines the split tables
+and four-output unrolling, with a scalar tail. The standalone benchmark
+now retains the original encoder as `legacy` and reports the integrated
+`production` path separately. The previously reported combined setup time
+covers the original four variants only. Live optical and timing validation
+of the integrated path is still required.
 
 ## Build and run
 

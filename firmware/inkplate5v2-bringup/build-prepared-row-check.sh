@@ -21,3 +21,5 @@ fi
 cargo +esp build --release --features "$feature" \
     --bin "$bin" --target xtensa-esp32-none-elf -Zbuild-std=core,alloc
 cp target/xtensa-esp32-none-elf/release/"$bin" "target/$image"
+printf 'Built feature %s: target/%s\n' "$feature" "$image"
+sha256sum "target/$image"

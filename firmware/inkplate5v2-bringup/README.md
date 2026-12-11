@@ -522,6 +522,38 @@ feature and retain just the selected production policy once the
 results are assessed. No uniform transport timing tuning is planned
 until the grayscale work is complete.
 
+#### First cache comparison: inconclusive
+
+The operator identified the first set of runs on `9ca816b` as cached
+and then supplied a second set reported as uncached. Row timing totals
+matched exactly for every workload across the two sets, although total
+refresh and shutdown times differed slightly.
+
+| Run (us) | Cached full | Reported uncached full | Stage (both) | Image frames (both) |
+| --- | ---: | ---: | ---: | ---: |
+| Native | 3349163 | 3349166 | 138483 | 914446 |
+| Inverse | 3346023 | 3344576 | 138370 | 914646 |
+| Christmas | 3347616 | 3347620 | 136350 | 913025 |
+
+Both sets passed shutdown diagnostics and the inverse framebuffer
+verification. The first experiment lacked a firmware identity banner
+and actual preparation counts. The unusually exact timing equality
+does not establish that the uncached path executed or that caching
+has no value. Do not select a production cache policy from these logs.
+
+The follow-up prints the individual-row cache policy from the actual
+library feature and the counts of successful cache hits and packing
+operations. Counters include the 49 repeated-frame preparations,
+so a successful native refresh should total 6529 preparations
+(6480 individual plus 49 uniform). The uncached build can have at
+most 49 cache hits, all from uniform-frame preparation. Counters are
+per refresh in the log; inverse counts subtract the first refresh's
+cumulative values. Instrumentation adds some CPU overhead to both
+variants. The build script prints the selected feature, image and
+SHA-256 checksum. Confirm different image hashes and the expected
+serial policy and counts before comparing timings. No timing constants,
+DMA configuration or uniform-frame path are changed.
+
 ## Build and run
 
 Before flashing, follow the [backup and ROM recovery procedure](../../docs/inkplate5v2-recovery.md).

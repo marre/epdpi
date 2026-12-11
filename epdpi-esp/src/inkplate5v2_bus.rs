@@ -50,6 +50,12 @@ pub const INKPLATE5V2_ROW_BYTES: usize = 336;
 /// Physical ED052TC4 gate rows, exactly one row advance per scanline.
 pub const INKPLATE5V2_ROWS: usize = 720;
 
+/// Diagnostic build policy for individual row preparation (uniform frames
+/// retain their original cache behavior in both variants).
+#[cfg(feature = "inkplate-full-refresh")]
+#[doc(hidden)]
+pub const INDIVIDUAL_ROW_CACHE_ENABLED: bool = !cfg!(feature = "inkplate-no-row-cache");
+
 /// Failure while preparing a row or switching its control pins.
 #[cfg(feature = "inkplate-scan")]
 #[derive(Debug)]
@@ -459,6 +465,16 @@ pub struct Inkplate5v2Bus<TX, I2C, DELAY, P> {
     scan_deadline_us: Option<u64>,
     #[cfg(feature = "inkplate-full-refresh")]
     full_refresh_timing: FullRefreshTiming,
+}
+
+#[cfg(all(feature = "esp32", feature = "inkplate-full-refresh"))]
+impl<I2C, DELAY, P> Inkplate5v2Bus<Inkplate5v2Tx, I2C, DELAY, P> {
+    /// Temporary diagnostic: cumulative successful cached preparations and
+    /// actual packing operations, including repeated-frame preparation.
+    #[doc(hidden)]
+    pub fn row_cache_counts(&self) -> (u32, u32) {
+        self.tx.tx.row_cache_counts()
+    }
 }
 
 impl<TX, I2C, DELAY, P> Inkplate5v2Bus<TX, I2C, DELAY, P> {

@@ -54,6 +54,11 @@ pub struct Esp32I2sTx {
     prepared: bool,
     #[cfg(feature = "inkplate-full-refresh")]
     last_inkplate_row: Option<[u8; crate::inkplate5v2_bus::INKPLATE5V2_ROW_BYTES]>,
+    // Temporary A/B diagnostics, cumulative for the transmitter lifetime.
+    #[cfg(feature = "inkplate-full-refresh")]
+    row_cache_hits: u32,
+    #[cfg(feature = "inkplate-full-refresh")]
+    row_pack_count: u32,
 }
 
 impl Esp32I2sTx {
@@ -65,7 +70,16 @@ impl Esp32I2sTx {
             prepared: false,
             #[cfg(feature = "inkplate-full-refresh")]
             last_inkplate_row: None,
+            #[cfg(feature = "inkplate-full-refresh")]
+            row_cache_hits: 0,
+            #[cfg(feature = "inkplate-full-refresh")]
+            row_pack_count: 0,
         }
+    }
+
+    #[cfg(feature = "inkplate-full-refresh")]
+    pub(crate) fn row_cache_counts(&self) -> (u32, u32) {
+        (self.row_cache_hits, self.row_pack_count)
     }
 
     /// Invalidate a prepared row on board shutdown.
@@ -114,11 +128,15 @@ impl Esp32I2sTx {
             // The returned TX buffer still holds this row. DMA re-prepares
             // its descriptors at the next start, even when the bytes match.
             self.prepared = true;
+            self.row_cache_hits = self.row_cache_hits.saturating_add(1);
             return Ok(());
         }
         self.prepare_with_packer(line, pack_inkplate5v2_scanline)?;
         #[cfg(feature = "inkplate-full-refresh")]
-        { self.last_inkplate_row = line.try_into().ok(); }
+        {
+            self.last_inkplate_row = line.try_into().ok();
+            self.row_pack_count = self.row_pack_count.saturating_add(1);
+        }
         Ok(())
     }
 
@@ -129,7 +147,9 @@ impl Esp32I2sTx {
         &mut self,
         line: &[u8],
     ) -> Result<(), I2sTxError> {
-        self.prepare_with_packer(line, pack_inkplate5v2_scanline)
+        self.prepare_with_packer(line, pack_inkplate5v2_scanline)?;
+        self.row_pack_count = self.row_pack_count.saturating_add(1);
+        Ok(())
     }
 
     /// Start a previously prepared row. DMA setup and start still happen

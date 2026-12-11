@@ -5,6 +5,7 @@
 use core::hint::black_box;
 
 use epdpi::{Ed052tc4 as P, EpdPanel, waveform::GrayPass};
+use epdpi_esp::i2s_parallel::{InkplateGrayDmaPass, pack_inkplate5v2_scanline};
 use esp_backtrace as _;
 use esp_hal::{
     clock::CpuClock, main, psram::Psram,
@@ -120,6 +121,17 @@ fn time_rows(fb: &[u8], mut encode: impl FnMut(&[u8], &mut [u8; LINE])) -> u64 {
     start.elapsed().as_micros()
 }
 
+fn two_stage(gray: &GrayPass, row: &[u8], out: &mut [u8; LINE]) {
+    let mut logical = [0; LINE];
+    gray.scanline::<P>(row, &mut logical);
+    assert_eq!(pack_inkplate5v2_scanline(&logical, out), Ok(LINE));
+}
+
+fn fused_stage(fused: &InkplateGrayDmaPass, row: &[u8], out: &mut [u8; LINE]) {
+    let row: &[u8; STRIDE] = row.try_into().expect("native row");
+    fused.encode_row(row, out);
+}
+
 fn halt() -> ! {
     loop { core::hint::spin_loop(); }
 }
@@ -214,6 +226,50 @@ fn main() -> ! {
         }
         println!("Trial {}: legacy={} us; split={} us; unrolled={} us; physical-12bit={} us; production={} us; combined table setup={} us.",
             trial + 1, totals[0], totals[1], totals[2], totals[3], totals[4], setup_us);
+    }
+    // Compare the actual production logical encoder plus uncached packing
+    // against fused DMA-layout encoding. This does not model descriptor
+    // setup, the transport's identical-row cache or DMA hardware.
+    for pass in 0..P::PASSES {
+        watchdog.feed();
+        let gray = GrayPass::new(P::WAVEFORM_LUT, P::PASSES, pass);
+        let fused = InkplateGrayDmaPass::new(pass);
+        for (y, row) in fb.chunks_exact(STRIDE).enumerate() {
+            let mut reference = [0xa5; LINE];
+            let mut candidate = [0x5a; LINE];
+            two_stage(&gray, row, &mut reference);
+            fused_stage(&fused, row, &mut candidate);
+            if candidate != reference {
+                watchdog.disable();
+                println!("FAIL: fused DMA layout, phase={pass}, row={y}");
+                halt();
+            }
+        }
+    }
+    println!("PASS: fused DMA layout matches production encoding plus packing.");
+    for trial in 0..TRIALS {
+        let mut totals = [0u64; 2];
+        let mut setup = [0u64; 2];
+        for pass in 0..P::PASSES {
+            watchdog.feed();
+            let start = Instant::now();
+            let gray = GrayPass::new(P::WAVEFORM_LUT, P::PASSES, pass);
+            black_box(&gray);
+            setup[0] += start.elapsed().as_micros();
+            let start = Instant::now();
+            let fused = InkplateGrayDmaPass::new(pass);
+            black_box(&fused);
+            setup[1] += start.elapsed().as_micros();
+            for offset in 0..2 {
+                let index = (trial + pass + offset) % 2;
+                totals[index] += match index {
+                    0 => time_rows(fb, |r, o| two_stage(&gray, r, o)),
+                    _ => time_rows(fb, |r, o| fused_stage(&fused, r, o)),
+                };
+            }
+        }
+        println!("DMA layout trial {}: two-stage={} us; fused={} us; setup two-stage={} us; setup fused={} us.",
+            trial + 1, totals[0], totals[1], setup[0], setup[1]);
     }
     watchdog.disable();
     println!("PASS: encoder benchmark complete; no panel power requested.");

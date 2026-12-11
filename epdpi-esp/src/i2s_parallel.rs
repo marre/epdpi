@@ -123,6 +123,57 @@ pub fn pack_inkplate5v2_scanline(
     Ok(ROW_BYTES)
 }
 
+/// Precomputed ED052TC4 grayscale encoder for the Inkplate I2S1 DMA layout.
+///
+/// Combines the logical Gray4 waveform conversion and board-specific packing.
+/// Builds reversed two-pixel codes once per phase, then visits groups of
+/// eight framebuffer bytes from right to left. The output is already in
+/// DMA memory order, not logical scanline order. Does not touch hardware.
+#[doc(hidden)]
+pub struct InkplateGrayDmaPass {
+    high: [u8; 256],
+    low: [u8; 256],
+}
+
+impl InkplateGrayDmaPass {
+    /// Prepare one phase from the ED052TC4 waveform table.
+    pub fn new(pass: usize) -> Self {
+        use epdpi::{Ed052tc4 as P, EpdPanel};
+        let mut codes = [0; 16];
+        for (shade, code) in codes.iter_mut().enumerate() {
+            *code = P::WAVEFORM_LUT.get(shade * P::PASSES + pass).copied().unwrap_or(0);
+        }
+        let mut high = [0; 256];
+        let mut low = [0; 256];
+        for (byte, (hi, lo)) in high.iter_mut().zip(low.iter_mut()).enumerate() {
+            // Reverse the two pixel codes within each source byte.
+            let pair = (codes[byte & 15] << 2) | codes[byte >> 4];
+            *hi = pair << 4;
+            *lo = pair;
+        }
+        Self { high, low }
+    }
+
+    /// Encode one native Gray4 framebuffer row directly into packed DMA bytes.
+    ///
+    /// The fixed input and output lengths describe the ED052TC4 only.
+    /// The final 16 clock bytes are zero, as for the normal grayscale path.
+    /// This does not start DMA, size descriptors or implement panel timing.
+    pub fn encode_row(&self, row: &[u8; 640], dma: &mut [u8; 336]) {
+        let (src, _) = row.as_chunks::<8>();
+        let (dst, _) = dma[..320].as_chunks_mut::<4>();
+        for (src, dst) in src.iter().rev().zip(dst) {
+            // Reverse logical pixel order and exchange I2S word halves in
+            // the same operation. Pair order is 1, 0, 3, 2 in each source group.
+            dst[0] = self.high[usize::from(src[3])] | self.low[usize::from(src[2])];
+            dst[1] = self.high[usize::from(src[1])] | self.low[usize::from(src[0])];
+            dst[2] = self.high[usize::from(src[7])] | self.low[usize::from(src[6])];
+            dst[3] = self.high[usize::from(src[5])] | self.low[usize::from(src[4])];
+        }
+        dma[320..].fill(0);
+    }
+}
+
 #[cfg(feature = "esp32")]
 mod hardware;
 #[cfg(feature = "esp32")]

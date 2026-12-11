@@ -296,6 +296,34 @@ without weakening power checks or the validated signal sequence.
 Retain the detailed profiling for comparisons; make it optional
 before final production performance measurements.
 
+### Fused grayscale DMA-layout experiment
+
+The combined split-table/unrolled core encoder is retained. The next
+experiment combines grayscale encoding and the Inkplate-specific pixel
+reversal and I2S word ordering in a single board-specific CPU pass.
+It generates the 336-byte packed row (including zero padding) directly
+from the 640-byte Gray4 source row. It needs two 256-byte lookup tables.
+The live refresh path is unchanged, including uniform transport.
+
+The existing CPU-only encoder benchmark also compares the production
+encoder followed by uncached packing against the fused candidate.
+It checks exact DMA bytes across all nine phases before timing three
+rotated trials. Separate setup timings are logged. The two-stage
+comparison does not model the live transport's identical-row cache,
+descriptor sizing, DMA or electrical timings. The result is a CPU
+upper-bound experiment, not evidence of live refresh savings.
+The native chart has repeated rows, so any future integration must
+consider cache behavior and avoid applying packing a second time.
+No panel power is requested by this benchmark.
+
+```sh
+bash build-prepared-row-check.sh encoder-bench
+espflash flash --monitor target/inkplate5v2-encoder-bench.elf
+```
+
+Uniform-frame performance work is deferred until the grayscale
+optimization sequence is concluded.
+
 ## Build and run
 
 Before flashing, follow the [backup and ROM recovery procedure](../../docs/inkplate5v2-recovery.md).

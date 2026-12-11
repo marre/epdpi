@@ -53,3 +53,33 @@ fn can_pack_a_336_byte_scanline_with_trailing_clocks() {
     assert_eq!(&dma[320..], &[0; 16]);
     assert!(dma[..320].iter().all(|&b| b == 0xFF));
 }
+
+#[test]
+fn fused_gray_encoder_matches_logical_encoder_and_vendor_packing() {
+    use epdpi::{Ed052tc4 as P, EpdPanel, waveform::GrayPass};
+    use epdpi_esp::i2s_parallel::{InkplateGrayDmaPass, pack_inkplate5v2_scanline};
+
+    for pass in 0..P::PASSES {
+        let gray = GrayPass::new(P::WAVEFORM_LUT, P::PASSES, pass);
+        let fused = InkplateGrayDmaPass::new(pass);
+        let mut row = [0; 640];
+        let mut logical = [0; 336];
+        let mut expected = [0; 336];
+        let mut actual = [0; 336];
+        // Enumerate all ordered Gray4 byte pairs across all output positions.
+        // Neighboring pairs differ, exposing word/row reversal mistakes.
+        for base in (0..65536usize).step_by(320) {
+            for (i, pair) in row.chunks_exact_mut(2).enumerate() {
+                pair.copy_from_slice(&((base + i) as u16).to_be_bytes());
+            }
+            logical.fill(0x5a);
+            expected.fill(0xa5);
+            actual.fill(0x77);
+            gray.scanline::<P>(&row, &mut logical);
+            assert_eq!(pack_inkplate5v2_scanline(&logical, &mut expected), Ok(336));
+            fused.encode_row(&row, &mut actual);
+            assert_eq!(actual, expected, "phase {pass}, pair base {base}");
+            assert_eq!(&actual[320..], &[0; 16]);
+        }
+    }
+}

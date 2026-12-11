@@ -622,6 +622,61 @@ The historical A/B commands above are retained as experiment
 provenance and are no longer available on the current revision.
 Use the normal `library-refresh` build for subsequent tests.
 
+### Individual-row transport review and optional profiling
+
+The corrected uncached native run measured 172028 us for 6480
+individual transports (26.55 us per row). With the configured
+16 MHz BCK and 336 bytes per row, nominal wire time alone is
+21 us per row (136080 us total). This is an estimate based on
+configuration, not a physical clock measurement. The difference
+of roughly 36 ms includes descriptor preparation, FIFO/DMA/TX
+resets, register operations, SPH/CKV callbacks, EOF handling,
+waiting for TX idle, and instrumentation. These costs overlap
+the transfer in places, so it is not an independently measured
+CPU-only budget.
+
+The reviewed sender already resides in IRAM, uses bounded polling,
+checks descriptor errors and drains the FIFO before latching.
+Avoid changing the validated reset sequence, removing descriptor
+preparation or bypassing EOF/idle checks for this limited potential
+gain. No individual or uniform transport register changes are
+made in this step. Revisit only if a later measurement identifies
+a worthwhile localized improvement.
+
+Detailed row timing is now an opt-in library feature
+`inkplate-row-profile`. The standard full-refresh build still
+records frame/group/scan and power phase timings; row counts used
+for correctness, fault handling, watchdog and all scan/transport
+deadlines remain unchanged. The public timing struct retains its
+row fields, which are zero when the feature is absent. The
+instrumentation is compiled out of the hot path in the standard
+build, rather than adding a runtime branch.
+
+For a comparable cache-removal confirmation and profiling A/B,
+build both variants at the same revision and size optimization
+level. Check the printed ELF checksums and the serial row timing
+line. Run the native chart and inverse on each; report optical
+quality and the full logs.
+
+```sh
+bash build-prepared-row-check.sh library-refresh-profiled
+espflash flash --monitor target/inkplate5v2-library-profiled.elf
+
+bash build-prepared-row-check.sh library-refresh
+espflash flash --monitor target/inkplate5v2-library-christmas.elf
+```
+
+The standard build prints "Individual-row profiling: DISABLED"
+instead of the detailed row line. The profiled build still reports
+all row totals. CI exercises both host policies and both ESP32
+firmware builds. The earlier O2/O3 modes remain available for
+experiments but the redundant O3 build is replaced in board CI
+by the profiled variant.
+
+Once the final uncached path and both profiling configurations
+are validated, the grayscale optimization sequence can conclude.
+Uniform-frame performance remains a separate investigation.
+
 ## Build and run
 
 Before flashing, follow the [backup and ROM recovery procedure](../../docs/inkplate5v2-recovery.md).

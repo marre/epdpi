@@ -33,6 +33,7 @@ pub(super) fn log_scan_timing(timing: FullRefreshTiming) {
         timing.frames.saturating_sub(timing.uniform_frames),
         timing.frame_total_us.saturating_sub(timing.uniform_frame_us),
     );
+    #[cfg(feature = "library-refresh-profiled")]
     println!(
         "Individual rows: count={}; prepare={} us; stage={} us; transport={} us; latch={} us.",
         timing.profiled_rows,
@@ -41,6 +42,8 @@ pub(super) fn log_scan_timing(timing: FullRefreshTiming) {
         timing.row_transport_us,
         timing.row_latch_us,
     );
+    #[cfg(not(feature = "library-refresh-profiled"))]
+    println!("Individual-row profiling: DISABLED (frame timing and safety checks active).");
 }
 
 /// Artwork rendered through the public `EpdDisplay` API in the board example.

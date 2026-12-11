@@ -94,9 +94,11 @@ jobs:
       - name: Build standard unpatched Inkplate framebuffer example
         working-directory: firmware/inkplate5v2-bringup
         run: bash build-prepared-row-check.sh library-refresh
-      - name: Build speed-optimized refresh example (level 3)
+      - name: Test full refresh with detailed row profiling
+        run: cargo +stable test -p epdpi-esp --features inkplate-row-profile
+      - name: Build profiled Inkplate framebuffer example
         working-directory: firmware/inkplate5v2-bringup
-        run: bash build-prepared-row-check.sh library-refresh-o3
+        run: bash build-prepared-row-check.sh library-refresh-profiled
       - name: Build CPU-only encoder benchmark
         working-directory: firmware/inkplate5v2-bringup
         run: bash build-prepared-row-check.sh encoder-bench

@@ -24,6 +24,7 @@ required-features = ["encoder-bench"]
 [features]
 default = []
 library-refresh = ["board-row-check", "dep:epdpi", "epdpi-esp/inkplate-full-refresh"]
+library-refresh-profiled = ["library-refresh", "epdpi-esp/inkplate-row-profile"]
 # Historical spelling; both names build the same stock-HAL example.
 direct-library-refresh = ["library-refresh"]
 dma-check = []

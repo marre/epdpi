@@ -40,6 +40,8 @@ inkplate-row-diagnostic = ["blocking"]
 inkplate-scan = ["inkplate-row-diagnostic"]
 # Powered scanning additionally requires explicit with_full_refresh() authorization.
 inkplate-full-refresh = ["inkplate-scan", "inkplate-bias-diagnostic"]
+# Optional detailed row timings; frame summaries and safety deadlines stay active.
+inkplate-row-profile = ["inkplate-full-refresh"]
 # Compatibility name for the previously tested feature.
 inkplate-direct-full-refresh = ["inkplate-full-refresh"]
 defmt = ["dep:defmt", "epdpi/defmt"]

@@ -412,6 +412,18 @@ pub struct FullRefreshTiming {
     pub uniform_frames: usize,
     /// Accumulated duration of completed uniform frames.
     pub uniform_frame_us: u64,
+    /// Number of individually transmitted rows measured.
+    pub profiled_rows: usize,
+    /// Time between the preceding frame/row boundary and the next write.
+    /// Includes framebuffer reads, encoding, and driver loop overhead.
+    pub row_prepare_us: u64,
+    /// Time staging encoded bytes into the DMA buffer.
+    pub row_stage_us: u64,
+    /// Time in the prepared transport call, including control callbacks.
+    pub row_transport_us: u64,
+    /// Time in the row latch operation.
+    pub row_latch_us: u64,
+    row_boundary_us: Option<u64>,
     scan_start_us: u64,
     frame_start_us: u64,
 }
@@ -1008,7 +1020,17 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         stage: impl FnOnce(&mut TX) -> Result<(), TX::Error>,
     ) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
         // Fill and size the DMA buffer while SPH is still high.
+        #[cfg(feature = "inkplate-full-refresh")]
+        let profile = self.scan_deadline_us.is_some();
+        #[cfg(feature = "inkplate-full-refresh")]
+        let stage_start = if profile { self.power.now_us() } else { 0 };
         stage(&mut self.tx).map_err(Inkplate5v2BusError::Dma)?;
+        #[cfg(feature = "inkplate-full-refresh")]
+        let transport_start = if profile {
+            let now = self.power.now_us();
+            self.full_refresh_timing.row_stage_us += now.saturating_sub(stage_start);
+            now
+        } else { 0 };
         #[cfg(not(feature = "inkplate-scan"))]
         let mut signals = Signals { power: &mut self.power, pins: &mut self.pins };
         #[cfg(not(feature = "inkplate-scan"))]
@@ -1027,6 +1049,11 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
                 Some(|| signals.borrow_mut().set_sph(true)),
                 || {},
             );
+            #[cfg(feature = "inkplate-full-refresh")]
+            if profile && result.is_ok() {
+                self.full_refresh_timing.row_transport_us +=
+                    self.power.now_us().saturating_sub(transport_start);
+            }
             match result {
                 Ok(()) => Ok(()),
                 Err(BoardRowStartError::Dma(error)) => Err(Inkplate5v2BusError::Dma(error)),
@@ -1116,6 +1143,10 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             return health;
         }
         let result = self.start_frame_inner().await;
+        #[cfg(feature = "inkplate-full-refresh")]
+        if result.is_ok() && self.scan_deadline_us.is_some() {
+            self.full_refresh_timing.row_boundary_us = Some(self.power.now_us());
+        }
         if result.is_err() { self.emergency_off().await; }
         result
     }
@@ -1209,6 +1240,13 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
 
     async fn write_scanline(&mut self, data: &[u8]) -> Result<(), Self::Error> {
         self.require_ready().await?;
+        #[cfg(feature = "inkplate-full-refresh")]
+        if self.scan_deadline_us.is_some() {
+            if let Some(boundary) = self.full_refresh_timing.row_boundary_us.take() {
+                self.full_refresh_timing.row_prepare_us +=
+                    self.power.now_us().saturating_sub(boundary);
+            }
+        }
         let result = self.write_row_inner(data).await;
         if result.is_err() { self.emergency_off().await; }
         result
@@ -1216,7 +1254,16 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
 
     async fn next_row(&mut self) -> Result<(), Self::Error> {
         self.require_ready().await?;
+        #[cfg(feature = "inkplate-full-refresh")]
+        let start = if self.scan_deadline_us.is_some() { self.power.now_us() } else { 0 };
         let result = self.next_row_inner().await;
+        #[cfg(feature = "inkplate-full-refresh")]
+        if result.is_ok() && self.scan_deadline_us.is_some() {
+            let now = self.power.now_us();
+            self.full_refresh_timing.row_latch_us += now.saturating_sub(start);
+            self.full_refresh_timing.profiled_rows += 1;
+            self.full_refresh_timing.row_boundary_us = Some(now);
+        }
         if result.is_err() { self.emergency_off().await; }
         result
     }
@@ -1229,6 +1276,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         if result.is_ok() && self.scan_deadline_us.is_some() {
             let now = self.power.now_us();
             let timing = &mut self.full_refresh_timing;
+            timing.row_boundary_us = None;
             let frame_us = now.saturating_sub(timing.frame_start_us);
             timing.min_frame_us = if timing.frames == 0 {
                 frame_us

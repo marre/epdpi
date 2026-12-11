@@ -4,6 +4,18 @@ Blocking full-refresh example for the classic ESP32 WROVER-E, ED052TC4,
 PCAL6416A and TPS65186. The normal display path uses direct I2S1 DMA
 with the stock pinned esp-hal. No local HAL patch is required.
 
+## Current status
+
+Full-refresh bring-up and performance optimization are complete on the
+tested board. The standard size-optimized framebuffer example uses the
+stock pinned esp-hal, direct I2S1 DMA and 400 kHz I2C. Native and inverse
+refreshes have been confirmed by the operator. The latest measured
+profiled native refresh is 2.924 s (618838b). The promoted unprofiled
+build (181d5c3) also worked, with no new numeric timing log supplied.
+See the [build instructions](#build-and-run) for current commands and
+the final performance conclusion below. The intervening experiments
+are historical records, including retired build commands.
+
 ## Hardware validation
 
 The promoted build (8a6168f) passed all three operator-observed tests:
@@ -122,7 +134,7 @@ these two runs.
 ### Compiler optimization experiment
 
 The standard release build uses size optimization (`s`).
-The alternative build modes override only Cargo's release optimization
+The historical alternative build modes at 4439349 overrode only Cargo's release optimization
 level to 2 or 3 for the same firmware feature set. Fat LTO, codegen-units,
 waveform, power-management constants and detailed profiling are unchanged.
 Separate ELF names avoid accidentally flashing the wrong variant.
@@ -159,7 +171,8 @@ direct framebuffer run on `4c7f2d3`.
 | Transport | 172866 | 165553 | 173885 |
 
 No meaningful grayscale improvement was demonstrated. Keep size
-optimization as the default. The alternative builds remain available.
+optimization as the default. The alternative build commands are retired;
+use 4439349 to reproduce this historical experiment.
 
 ### CPU-only encoder benchmark
 
@@ -998,11 +1011,13 @@ when all devices and board wiring permit it. The operator's results
 support this board configuration, not electrical certification of
 all units or external peripherals.
 
-Run the normal unprofiled library-refresh build after green CI and
-review to verify the promoted configuration. Confirm the 400 kHz
-boot banner, native/inverse optical quality and verified shutdown.
-No separate temporary Fast-mode ELF is needed. The unprofiled
-400 kHz build has not yet been hardware validated.
+The promoted standard build at 181d5c3 passed all three CI workflows
+and independent Codex review. Following the requested unprofiled
+native/inverse regression, the operator reported "Works fine."
+The final acceptance is qualitative: no additional timing, frame
+counts, boot banner or shutdown log was supplied. The detailed
+digital and timing evidence above remains from 618838b. No separate
+temporary Fast-mode ELF is needed.
 
 The remaining uniform scan cost at 400 kHz is 25.446 ms/frame,
 or 23.740 ms/frame excluding live rail checks. The historical
@@ -1012,10 +1027,37 @@ rail-excluded difference is about 3.815 ms/frame (187 ms over
 instrumentation and frame/descriptor boundaries. The sender takes
 22.992 ms/frame, about 31.93 us per row including one-time staging
 and cleanup. Further I2C caching or paired reads now have much
-smaller potential savings. Investigate the existing uniform sender
-and HAL microsecond delay overhead next, using small sampled phase
-measurements before changing timing or register operations. Keep
-the four vertical CKV low guards and all three row latch guards.
+smaller potential savings. Even eliminating the entire approximate
+187 ms rail-excluded difference would save only 6.4% of the latest
+full refresh; that difference is not a proven recoverable cost.
+
+### Final performance conclusion
+
+The operator agreed to end full-refresh optimization and prioritize
+maintainability. The latest measured profiled refresh of 2923714 us
+is about 40.2% shorter than the initial public driver measurement of
+4892116 us. This is a historical development trend across different
+builds, artwork and instrumentation, not a controlled benchmark.
+The I2C optimization alone saved 11.29% against the earlier profiled
+native control. The standard unprofiled build is qualitatively
+validated, but its final duration has not been measured here.
+
+Retain the generic EPDPi architecture, combined grayscale encoder,
+standalone LUT packer, uncached row preparation, stock HAL, shared
+scan and power path, optional profiling, CPU-only benchmark and
+logic-only diagnostics. Retire the unused O2/O3 experiment commands;
+their results and source remain available in history. Do not pursue
+register caching, custom delay loops, alternate scanners, faster
+panel clocks or shortened power sequencing merely to reduce this
+remaining difference. Preserve the four vertical CKV low guards,
+three row latch guards, 500 ms settling dwell, 50 ms post-sleep guard,
+rail verification, bounded polling and fault-latched shutdown.
+
+Further substantial gains would require reducing the work performed,
+for example through partial refresh or alternative validated waveforms.
+Those are separate future projects with independent optical, ghosting,
+power and repeated-update validation. No such work is started here.
+Full-refresh performance work is closed.
 
 ## Build and run
 

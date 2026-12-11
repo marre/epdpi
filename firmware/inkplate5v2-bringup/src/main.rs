@@ -208,9 +208,9 @@ fn main() -> ! {
     esp_println::println!("Direct I2S: BCK, EOF and automatic stop; logic only.");
     esp_println::println!("Before flashing, verify the original full-flash backup and ROM recovery.");
 
-    // The Fast-mode experiment is restricted to clock-probe, which is
-    // mutually exclusive with every powered refresh/bias mode above.
-    let i2c_khz = if cfg!(feature = "clock-probe-fast-i2c") { 400 } else { 100 };
+    // Opt-in comparison of I2C rate only, after the logic-only probe.
+    // All other builds retain the validated 100 kHz configuration.
+    let i2c_khz = if cfg!(feature = "library-refresh-profiled-fast-i2c") { 400 } else { 100 };
     esp_println::println!("Requested I2C clock: {i2c_khz} kHz.");
     let i2c = match I2c::new(peripherals.I2C0, I2cConfig::default()
         .with_frequency(esp_hal::time::Rate::from_khz(i2c_khz))

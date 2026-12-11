@@ -862,7 +862,7 @@ changes vertical timing and inter-frame cadence, so an eventual
 powered comparison must check optical results. No CKV low guards or
 other requested delays may be shortened.
 
-The temporary clock-probe-fast-i2c build selects 400 kHz instead of
+The temporary clock-probe-fast-i2c build at dabd1ee4 selected 400 kHz instead of
 100 kHz in the existing logic-only frame probe. The feature implies
 clock-probe and cannot be combined with the powered modes. The
 standard firmware remains at 100 kHz. The transaction timeout, preflight,
@@ -870,7 +870,7 @@ logic supply checks, pin/DMA control and verified shutdown are unchanged.
 Both variants print the requested I2C frequency. No new scanner,
 power state, register sequence or HAL patch is introduced.
 
-After CI and review pass, from this directory:
+Historical commands for dabd1ee4 (the temporary build is retired):
 
 ```sh
 bash build-prepared-row-check.sh clock-probe-fast-i2c
@@ -888,6 +888,67 @@ powered A/B at 400 kHz with the existing profiling firmware and
 identical optical checks. If unsuccessful, retain 100 kHz and
 investigate paired register reads instead. Remove temporary build
 variants when the outcome has been documented.
+
+### Logic-only Fast-mode result (dabd1ee4, 2026-12-11)
+
+All three CI workflows and Codex review passed on dabd1ee4. The
+operator reported 720/720 rows, zero count mismatches, SPH-low
+320/320, and 37591 us for the frame with PCNT sampling and settle.
+The first four AA/55/00/FF rows each had CL=336 and LE=1, with
+D0/D1-high counts 0/320, 320/0, 0/0 and 320/320 respectively.
+PCAL INPUT0=00 OUTPUT0=C0 DIR0=C7 OUTPUT1=FE DIR1=FE;
+PGOOD low, clock gate off, bias never requested, verified shutdown.
+The supplied excerpt omits the boot frequency banner, so attribution
+to the 400 kHz build assumes the intended image was flashed. This
+is digital feasibility evidence, not a measured SCL waveform, analog
+rail verification, or a uniform-sender benchmark. The temporary
+logic-only build is now retired; its source remains in dabd1ee4.
+
+### Powered Fast-mode comparison
+
+The next temporary build library-refresh-profiled-fast-i2c uses the
+same profiled native/inverse firmware, release size optimization,
+scan deadlines, watchdog, power preflight, rail verification,
+waveform, CKV and latch guards and shutdown path. Only the requested
+I2C rate differs (400 instead of 100 kHz). The standard and profiled
+control builds remain at 100 kHz. No new library feature or state
+machine is introduced. I2C failures still fault the bus and attempt
+verified shutdown; a bus failure can prevent software from verifying
+that the panel is off. Do not attach external I2C peripherals during
+this test. Use the verified backup/recovery procedure.
+
+After CI and independent review pass, build the existing 100 kHz
+control and the new 400 kHz comparison from the same commit:
+
+```sh
+bash build-prepared-row-check.sh library-refresh-profiled
+bash build-prepared-row-check.sh library-refresh-profiled-fast-i2c
+```
+
+Flash the control first, verify the boot banner requests 100 kHz,
+and run ARM DIRECT LIBRARY NATIVE followed by ARM DIRECT NATIVE INVERT
+only after successful verified shutdown. Record the full logs and
+optical quality (white/black, all eight shades, fine detail and
+residual image). After verified shutdown, flash the comparison:
+
+```sh
+espflash flash --monitor target/inkplate5v2-library-profiled.elf
+# Complete native/inverse and close monitor before the next flash.
+espflash flash --monitor target/inkplate5v2-library-profiled-fast-i2c.elf
+```
+
+Verify the second boot banner requests 400 kHz. Repeat the same
+native/inverse commands under comparable conditions, retaining the
+logs and optical observations. Stop on any error, unexpected
+appearance or unverified shutdown; disconnect power if shutdown is
+uncertain and do not immediately retry. If necessary restore the
+100 kHz firmware only after the panel is safely off. Compare
+uniform rail, gate, sender and residual timings separately, along
+with full refresh, all 58 frames, 6480 individual rows and shutdown.
+A faster rail check must not be interpreted as faster DMA. The
+estimated wire-time saving is about 274 ms across all 58 frames,
+not a measured improvement. Promotion requires successful optical
+and digital validation; remove the comparison feature after deciding.
 
 ## Build and run
 

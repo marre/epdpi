@@ -677,6 +677,68 @@ Once the final uncached path and both profiling configurations
 are validated, the grayscale optimization sequence can conclude.
 Uniform-frame performance remains a separate investigation.
 
+#### Final profiling A/B and grayscale optimization conclusion
+
+On revision `7a6736e`, the operator tested the profiled and standard
+builds, each with a native chart followed by an inverse on the same
+bus. The standard build explicitly reported detailed row profiling
+disabled. All three CI workflows passed on that revision.
+
+| Measurement (us) | Profiled native | Profiled inverse | Standard native | Standard inverse |
+| --- | ---: | ---: | ---: | ---: |
+| Full refresh | 3290063 | 3285375 | 3264501 | 3261678 |
+| Panel scan | 2358241 | 2358334 | 2332421 | 2333055 |
+| Completed frames | 2356965 | 2357058 | 2331192 | 2331821 |
+| Between frames | 1276 | 1276 | 1229 | 1234 |
+| Minimum frame | 30631 | 30628 | 30738 | 30737 |
+| Maximum frame | 95107 | 95323 | 91714 | 91963 |
+| Uniform frames (49) | 1501617 | 1501628 | 1506961 | 1506968 |
+| Image frames (9) | 855348 | 855430 | 824231 | 824853 |
+| Row preparation | 440860 | 441125 | - | - |
+| DMA staging | 93501 | 93531 | - | - |
+| Transport | 164961 | 164751 | - | - |
+| Latch | 56839 | 56797 | - | - |
+| Logic preparation | 57416 | 54011 | 57890 | 54399 |
+| Bias preparation | 67130 | 67174 | 67742 | 67771 |
+| Shutdown | 716476 | 715057 | 715659 | 715664 |
+
+All four refreshes completed 58 frames, including 49 uniform and
+nine image frames. Both profiled runs counted 6480 individual rows.
+All reported PCAL INPUT0=0x00, OUTPUT0=0xC0, DIR0=0xC7,
+OUTPUT1=0xFE, DIR1=0xFE, PWR_GOOD=LOW, and CLOCK_GATE=OFF after
+shutdown. Both inverse refreshes also passed framebuffer record
+verification. Optical quality was not explicitly reported; the
+digital readbacks do not establish physical rail voltages.
+
+Disabling detailed profiling reduced native image-frame time by
+31117 us (3.64%) and full refresh time by 25562 us (0.78%).
+The corresponding inverse reductions were 30577 us (3.57%) and
+23697 us (0.72%). Uniform frames were about 5.34 ms slower in the
+standard build. This is a whole-build comparison, not an isolated
+measurement of timer-read overhead.
+
+The standard native run took 3264501 us. Compared with the initial
+public driver measurement of 4892116 us, the historical reduction
+is 33.27%, or 1627615 us. Earlier revisions used different artwork
+and instrumentation, so this is a development trend, not a controlled
+A/B experiment. Retain the combined generic encoder, standalone
+lookup packer, uncached preparation and optional detailed profiling.
+No further individual-row transport register optimization is planned
+without evidence of a substantial benefit. The numerical grayscale
+optimization work is concluded; explicit optical confirmation remains
+outstanding.
+
+The next investigation is uniform-frame scanning. The standard
+native measurement is 1506961 us for 49 uniform frames, versus the
+previously recorded Soldered reference uniform scan of 853772 us
+for 49 frames. These are historical measurements with potentially
+different timing boundaries. The gap is 653189 us, or about 13.33 ms
+per uniform frame. Use a matched measurement before attributing it
+to a specific mechanism. Preserve the four validated vertical CKV
+low guards, latch timing, power sequence, bounded polling and shutdown
+checks. Do not equate logic readbacks with physical timing or rail
+measurements.
+
 ## Build and run
 
 Before flashing, follow the [backup and ROM recovery procedure](../../docs/inkplate5v2-recovery.md).

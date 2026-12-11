@@ -707,8 +707,11 @@ nine image frames. Both profiled runs counted 6480 individual rows.
 All reported PCAL INPUT0=0x00, OUTPUT0=0xC0, DIR0=0xC7,
 OUTPUT1=0xFE, DIR1=0xFE, PWR_GOOD=LOW, and CLOCK_GATE=OFF after
 shutdown. Both inverse refreshes also passed framebuffer record
-verification. Optical quality was not explicitly reported; the
-digital readbacks do not establish physical rail voltages.
+verification. The operator subsequently confirmed that both the native
+chart and its inverse looked good. This closes the outstanding visual
+acceptance check for the final grayscale optimization. The confirmation
+is qualitative; no physical waveform or rail-voltage measurement was
+performed, and the digital readbacks do not establish rail voltages.
 
 Disabling detailed profiling reduced native image-frame time by
 31117 us (3.64%) and full refresh time by 25562 us (0.78%).
@@ -724,9 +727,9 @@ and instrumentation, so this is a development trend, not a controlled
 A/B experiment. Retain the combined generic encoder, standalone
 lookup packer, uncached preparation and optional detailed profiling.
 No further individual-row transport register optimization is planned
-without evidence of a substantial benefit. The numerical grayscale
-optimization work is concluded; explicit optical confirmation remains
-outstanding.
+without evidence of a substantial benefit. The grayscale optimization
+work is concluded, with passing CI, successful native/inverse refreshes,
+verified digital shutdown and operator-confirmed optical quality.
 
 The next investigation is uniform-frame scanning. The standard
 native measurement is 1506961 us for 49 uniform frames, versus the

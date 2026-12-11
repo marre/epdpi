@@ -20,6 +20,22 @@ blocking full refresh, native pixel rendering and repeated use of the
 same bus. They do not measure physical pulse widths or rail voltages,
 establish long-term reliability, or validate async/partial updates.
 
+## Refactoring regression, 2026-12-11
+
+Operator reported good optical results on revision `22d9c01` for all three
+images. The native and inverse refreshes ran consecutively on the same bus.
+
+| Image | Full refresh (us) | Panel scan (us) | Min/max frame (us) | Frames |
+| --- | ---: | ---: | ---: | ---: |
+| Christmas | 3419728 | 2485486 | 30824 / 108428 | 58 |
+| Native | 3416770 | 2482404 | 30824 / 108240 | 58 |
+| Inverse | 3413652 | 2482768 | 30824 / 108258 | 58 |
+
+All three reported INPUT0=00, OUTPUT0=C0, DIR0=C7, OUTPUT1=FE, DIR1=FE,
+PWR_GOOD low and clock gate off. The inverse verified the framebuffer
+record. No optical or timing regression was reported. This is operator
+evidence on one board, not physical voltage or pulse-width measurement.
+
 ## Build and run
 
 Before flashing, follow the [backup and ROM recovery procedure](../../docs/inkplate5v2-recovery.md).

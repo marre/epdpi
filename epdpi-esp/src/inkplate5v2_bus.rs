@@ -288,7 +288,14 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
         if !self.armed {
             return Err(Self::Error::Unprepared);
         }
-        self.tx.prepare_inkplate5v2_scanline(data)
+        #[cfg(feature = "inkplate-no-row-cache")]
+        {
+            self.tx.prepare_uncached_inkplate5v2_scanline(data)
+        }
+        #[cfg(not(feature = "inkplate-no-row-cache"))]
+        {
+            self.tx.prepare_inkplate5v2_scanline(data)
+        }
     }
 
     async fn send_prepared_row(&mut self) -> Result<(), Self::Error> {
@@ -324,7 +331,12 @@ impl Inkplate5v2Dma for Inkplate5v2Tx {
         mut edge: impl FnMut(RepeatedFrameEdge) -> Result<(), E>,
     ) -> Result<bool, BoardRowStartError<Self::Error, E>> {
         use crate::i2s_parallel::reference_row::VendorEdge;
-        self.prepare_vendor_row(row).map_err(BoardRowStartError::Dma)?;
+        if !self.armed {
+            return Err(BoardRowStartError::Dma(Self::Error::Unprepared));
+        }
+        // Keep repeated-frame preparation independent of the individual-row
+        // cache experiment.
+        self.tx.prepare_inkplate5v2_scanline(row).map_err(BoardRowStartError::Dma)?;
         self.tx.send_vendor_uniform_frame(
             esp_hal::time::Duration::from_micros(budget_us),
             |event| edge(match event {

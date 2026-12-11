@@ -451,6 +451,77 @@ live measurement; repeated-row cache hits may reduce the benefit.
 Validate native and inverse chart quality and shutdown before
 proceeding to cache evaluation.
 
+#### Live lookup-packer results
+
+On revision `69b80d14`, the operator ran the native chart and inverse
+on the same bus. Compare with the native result at `78c8f41` before
+the lookup packer was adopted.
+
+| Measurement (us) | Previous native | Lookup native | Lookup inverse |
+| --- | ---: | ---: | ---: |
+| Full refresh | 3379192 | 3360315 | 3355731 |
+| Panel scan | 2449626 | 2429519 | 2429747 |
+| Completed frames | 2448353 | 2428230 | 2428461 |
+| Between frames | 1273 | 1289 | 1286 |
+| Minimum frame | 30527 | 30582 | 30582 |
+| Maximum frame | 106142 | 104979 | 105209 |
+| Uniform frames (49) | 1496737 | 1499368 | 1499392 |
+| Image frames (9) | 951616 | 928862 | 929069 |
+| Row preparation | 453386 | 454486 | 454548 |
+| DMA staging | 165151 | 140858 | 140828 |
+| Transport | 170027 | 170530 | 170537 |
+| Latch | 61006 | 60128 | 60305 |
+| Logic preparation | 56788 | 57189 | 53769 |
+| Bias preparation | 66564 | 66871 | 66898 |
+| Shutdown | 715431 | 715994 | 714575 |
+
+Both lookup runs completed 58 frames and 6480 individual rows.
+After each run PCAL INPUT0=0x00, OUTPUT0=0xC0, DIR0=0xC7,
+OUTPUT1=0xFE, DIR1=0xFE, PWR_GOOD=LOW and CLOCK_GATE=OFF were
+reported. The inverse also passed framebuffer record verification.
+Native staging decreased by 24293 us (14.71%), grayscale frames by
+22754 us (2.39%), and full refresh by 18877 us (0.56%).
+The native/inverse scan difference is 228 us. The isolated benchmark
+predicted 70514 us saving without caching; the live staging saving
+was about 34% of that. The difference may reflect repeated-row cache
+hits and different measurement boundaries. Retain the lookup packer
+for its localized improvement. Logs do not establish optical equivalence
+or physical rail measurements; the operator has not explicitly reported
+visual quality for these runs.
+
+### Individual-row cache A/B experiment
+
+Compare the normal firmware with a temporary build that bypasses the
+identical-row cache only for individual row preparation. The repeated
+frame scanner still uses the original cached preparation. The diagnostic
+uses the same packer, buffer, descriptor setup, waveform, power checks,
+timing constants and optimization level. The cache field is retained
+in the diagnostic to avoid a larger structural change; uncached
+preparation invalidates it and does not compare or copy the logical row.
+
+Run the native chart and Christmas image with each build (separate
+boot for each initial image), recording full logs and optical quality.
+Use a successful shutdown before flashing the next image.
+
+```sh
+bash build-prepared-row-check.sh library-refresh
+espflash flash --monitor target/inkplate5v2-library-christmas.elf
+# ARM DIRECT LIBRARY NATIVE
+# Reboot, then ARM DIRECT LIBRARY CHRISTMAS
+
+bash build-prepared-row-check.sh library-refresh-no-cache
+espflash flash --monitor target/inkplate5v2-library-no-cache.elf
+# ARM DIRECT LIBRARY NATIVE
+# Reboot, then ARM DIRECT LIBRARY CHRISTMAS
+```
+
+Compare individual-row staging and total image-frame time first.
+The test does not directly count cache hits and does not remove
+the cache storage from the diagnostic binary. Remove the temporary
+feature and retain just the selected production policy once the
+results are assessed. No uniform transport timing tuning is planned
+until the grayscale work is complete.
+
 ## Build and run
 
 Before flashing, follow the [backup and ROM recovery procedure](../../docs/inkplate5v2-recovery.md).

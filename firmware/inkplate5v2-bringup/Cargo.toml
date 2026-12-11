@@ -26,6 +26,7 @@ default = []
 library-refresh = ["board-row-check", "dep:epdpi", "epdpi-esp/inkplate-full-refresh"]
 # Historical spelling; both names build the same stock-HAL example.
 direct-library-refresh = ["library-refresh"]
+row-cache-ab = ["library-refresh", "epdpi-esp/inkplate-no-row-cache"]
 dma-check = []
 encoder-bench = ["dep:epdpi"]
 board-row-check = ["epdpi-esp/inkplate-row-diagnostic"]

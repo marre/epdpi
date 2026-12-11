@@ -122,6 +122,16 @@ impl Esp32I2sTx {
         Ok(())
     }
 
+    /// A/B diagnostic: prepare an individual row without comparing or saving
+    /// the previous logical row. The repeated-frame scanner is unchanged.
+    #[cfg(feature = "inkplate-no-row-cache")]
+    pub(crate) fn prepare_uncached_inkplate5v2_scanline(
+        &mut self,
+        line: &[u8],
+    ) -> Result<(), I2sTxError> {
+        self.prepare_with_packer(line, pack_inkplate5v2_scanline)
+    }
+
     /// Start a previously prepared row. DMA setup and start still happen
     /// after SPH/CKV: a HAL-level prepared transfer is not yet available.
     pub(crate) async fn send_prepared_inkplate5v2_scanline(

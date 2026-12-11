@@ -36,6 +36,28 @@ PWR_GOOD low and clock gate off. The inverse verified the framebuffer
 record. No optical or timing regression was reported. This is operator
 evidence on one board, not physical voltage or pulse-width measurement.
 
+## Refresh profiling baseline
+
+The operator ran the instrumented build at `a64e7e3` on 2026-12-11.
+Both native and inverse refreshes passed with good optical results and
+verified shutdown. The inverse verified the framebuffer record.
+
+| Phase (us) | Native | Inverse |
+| --- | ---: | ---: |
+| Full refresh | 3403942 | 3400631 |
+| Logic preparation | 57419 | 53974 |
+| Bias preparation | 67171 | 67227 |
+| Panel scan | 2472148 | 2472216 |
+| Completed frames (58) | 2471007 | 2471069 |
+| Between frames | 1141 | 1147 |
+| Shutdown | 716424 | 716435 |
+| Unattributed | 90780 | 90779 |
+
+Shutdown includes the intentional 500 ms pre-VDD-off panel settling
+dwell and 50 ms post-sleep guard. Preserve these and the validated
+waveforms. The remaining refresh time includes framebuffer recording
+after power-off; it has not yet been measured directly.
+
 ## Build and run
 
 Before flashing, follow the [backup and ROM recovery procedure](../../docs/inkplate5v2-recovery.md).

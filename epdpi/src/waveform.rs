@@ -52,14 +52,10 @@ pub enum RefreshMode {
     /// The threshold of 8 is a hard cut. FastEPD has no threshold in its update (its buffer is
     /// 1 bit per pixel) and the 8 does not come from it.
     FastMono,
-    /// Full 16-level update: clears the panel, then runs every pass of the panel's waveform
-    /// matrix. Flashes and takes several seconds.
-    ///
-    /// The clear is 16 darken passes then 16 lighten passes. FastEPD's slow clear has the same
-    /// 32 passes in four darken and lighten pairs of 8, and its `clearWhite` runs 7 + 7 and a
-    /// neutral pass. Unlike FastEPD, this mode goes from the last lighten pass straight into
-    /// pass 0 of the matrix (FastEPD runs a neutral pass between), and it waits no 230 us after
-    /// each pass.
+    /// Full grayscale update: cleans the panel with its [`EpdPanel::CLEAR_SEQUENCE`],
+    /// then runs every pass of the panel's waveform matrix. Flashes and takes several seconds.
+    /// The ED047TC1 default uses 16 darken then 16 lighten passes. The cleaning pattern is
+    /// panel-specific; the bus is responsible for any required inter-frame settle delays.
     Quality16,
     /// 16-level update that follows M5GFX `epd_quality`: a short erase that moves each pixel
     /// from the gray it holds now towards mid gray, then the quality waveform for its target
@@ -87,14 +83,30 @@ pub enum RefreshMode {
     M5Fast,
     /// M5GFX `epd_fastest`: like [`M5Fast`](Self::M5Fast) with `lut_fastest` (5 passes).
     M5Fastest,
-    /// Flashes the panel black then white and leaves it white.
-    ///
-    /// 16 darken passes then 16 lighten passes, deliberately stronger than FastEPD's
-    /// `clearWhite` (7 + 7 and a neutral pass) after ghosts survived 8 passes on a PaperDIY.
+    /// Cleans the panel with its [`EpdPanel::CLEAR_SEQUENCE`] and leaves it white.
+    /// The ED047TC1 default is 16 darken then 16 lighten passes followed by an idle pass.
     Clear,
 }
 
 impl RefreshMode {
+    /// Whether a panel declares the waveform data needed for this mode.
+    /// Reject a missing table rather than clocking only the final idle frame
+    /// and falsely recording an image that was never drawn.
+    pub fn supported_for<PANEL: EpdPanel>(self) -> bool {
+        let valid = |lut: &[u8]| !lut.is_empty() && lut.len() % 16 == 0;
+        match self {
+            Self::Clear => PANEL::CLEAR_SEQUENCE.iter().any(|&(code, passes)| {
+                passes > 0 && matches!(code, DriveCode::Darken | DriveCode::Lighten)
+            }),
+            Self::Quality16 => valid(PANEL::WAVEFORM_LUT),
+            Self::FastMono => PANEL::SUPPORTS_FAST_MONO,
+            Self::M5Quality => valid(PANEL::ERASER_LUT) && valid(PANEL::QUALITY_LUT),
+            Self::M5Text => valid(PANEL::ERASER_LUT) && valid(PANEL::TEXT_LUT),
+            Self::M5Fast => valid(PANEL::FAST_LUT),
+            Self::M5Fastest => valid(PANEL::FASTEST_LUT),
+        }
+    }
+
     /// True when the refresh reduces the picture to black and white, so the record of what the
     /// panel shows must be reduced the same way.
     pub(crate) fn is_binary(self) -> bool {
@@ -102,8 +114,8 @@ impl RefreshMode {
     }
 }
 
-/// Darken and lighten pulses in the clear cycle. 8 left faint ghosts of the smileys on a PaperDIY after
-/// 250 [`RefreshMode::FastMono`] frames and a second clear removed them; 16 in one cycle left a clean panel.
+/// Default darken and lighten pass count for ED047TC1. Eight passes left faint ghosts after
+/// 250 [`RefreshMode::FastMono`] frames on a PaperDIY; 16 left it clean.
 pub(crate) const CLEAR_PASSES: usize = 16;
 /// Passes in a [`RefreshMode::FastMono`] update.
 pub(crate) const MONO_PASSES: usize = 4;
@@ -252,6 +264,57 @@ impl WaveformEngine {
         out: &mut [u8],
     ) {
         M5Pass::new::<PANEL>(mode, pass).scanline::<PANEL>(prev_row, next_row, out);
+    }
+}
+
+/// Precomputed two-pixel drive codes for one grayscale waveform phase.
+/// Separate high and low tables eliminate the per-output shift. Encode
+/// four output bytes per iteration, with a scalar tail for other widths.
+/// No allocation or panel-specific assumptions.
+#[doc(hidden)]
+pub struct GrayPass {
+    high: [u8; 256],
+    low: [u8; 256],
+}
+
+impl GrayPass {
+    /// Build the same mapping as WaveformEngine::lut_scanline.
+    pub fn new(lut: &[u8], passes: usize, pass: usize) -> Self {
+        let mut codes = [0; 16];
+        for (level, code) in codes.iter_mut().enumerate() {
+            *code = lut.get(level * passes + pass).copied().unwrap_or(0);
+        }
+        let mut high = [0; 256];
+        let mut low = [0; 256];
+        for (byte, (hi, lo)) in high.iter_mut().zip(low.iter_mut()).enumerate() {
+            let pair = (codes[byte >> 4] << 2) | codes[byte & 15];
+            *hi = pair << 4;
+            *lo = pair;
+        }
+        Self { high, low }
+    }
+
+    /// Convert a full Gray4 row, preserving pixel order and zero padding.
+    pub fn scanline<PANEL: EpdPanel>(&self, row: &[u8], out: &mut [u8]) {
+        let count = PANEL::SCANLINE_PIXEL_BYTES.min(out.len()).min(row.len() / 2);
+        let pixels = &mut out[..count];
+        let source = &row[..count * 2];
+        let mut dst_chunks = pixels.chunks_exact_mut(4);
+        let mut src_chunks = source.chunks_exact(8);
+        for (dst, src) in dst_chunks.by_ref().zip(src_chunks.by_ref()) {
+            dst[0] = self.high[usize::from(src[0])] | self.low[usize::from(src[1])];
+            dst[1] = self.high[usize::from(src[2])] | self.low[usize::from(src[3])];
+            dst[2] = self.high[usize::from(src[4])] | self.low[usize::from(src[5])];
+            dst[3] = self.high[usize::from(src[6])] | self.low[usize::from(src[7])];
+        }
+        // Both chunks cover the same number of pixels. Preserve the old
+        // behavior for partial input/output, including untouched bytes.
+        for (dst, src) in dst_chunks.into_remainder().iter_mut()
+            .zip(src_chunks.remainder().chunks_exact(2))
+        {
+            *dst = self.high[usize::from(src[0])] | self.low[usize::from(src[1])];
+        }
+        clear_padding::<PANEL>(out);
     }
 }
 

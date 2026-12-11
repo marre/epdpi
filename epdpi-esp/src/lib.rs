@@ -12,6 +12,7 @@
 //! | [`fast_bus::Esp32s3Bus`] | about 62 us | any ESP32-S3 HAL, no feature |
 //! | `lcd_bus::LcdBus` | about 22 us measured | `esp32s3` feature, `esp-hal`. Blocking and async |
 //! | `shift_reg_bus::ShiftRegBus` | set by the row time, 22 us by default | `esp32s3` feature, `esp-hal`. Blocking and async |
+//! | `i2s_parallel::Esp32I2sTx` | depends on requested clock, not measured | `esp32` feature, `esp-hal`. Blocking and async |
 //!
 //! The 6.5 us that `LcdBus` takes over the computed 15.5 us is the `send()` setup, which was
 //! not isolated. A whole `LcdBus` row, data phase and edges, takes about 117 us (computed,
@@ -31,20 +32,26 @@
 //!
 //! # Chips
 //!
-//! Only the ESP32-S3 exists and is tested, on an M5Stack PaperDIY and a LilyGo T5 4.7 S3 V2.4. The chip is a Cargo feature,
-//! as in `esp-hal`, so other chips can be added later. A classic ESP32 or an S2 would need an
-//! I2S parallel bus, which is not written.
+//! The `esp32s3` feature enables the hardware-tested LCD_CAM buses for the ESP32-S3.
+//! The `esp32` feature enables classic ESP32 I2S1 parallel DMA via [`i2s_parallel`].
+//! The board-specific [`inkplate5v2_bus`] module has hardware-tested blocking
+//! full refreshes on Inkplate 5 Gen 2. Use `esp32,inkplate-full-refresh`
+//! with explicit `with_full_refresh()` authorization and a caller watchdog.
+//! The generic I2S transmitter alone does not control panel power or gate timing.
+//! See the board example for the complete, stock-HAL setup.
 //!
 //! # `esp-hal` version
 //!
 //! `esp-hal` types appear in the public API (`Output`, `I8080`, the DMA types), so this crate
-//! follows `esp-hal` closely. `epdpi-esp` 0.1 works with `esp-hal` 1.1.x (`~1.1.0`, with its
-//! `unstable` feature). A new major or minor version of `esp-hal` needs a new `epdpi-esp`.
+//! follows `esp-hal` closely. Applications must use the same Git revision of `esp-hal`
+//! as this crate because its public API uses HAL types.
 //!
 //! # Cargo features
 //!
 //! - `blocking` (default): blocking API, forwarded to `epdpi`.
 //! - `esp32s3`: enables `esp-hal`, `lcd_bus` and `shift_reg_bus`.
+//! - `esp32`: enables `esp-hal` and the classic ESP32 I2S1 transmitter.
+//! - `inkplate-full-refresh`: opt-in blocking Inkplate full-refresh path (with `esp32` on hardware).
 //!
 //! ```toml
 //! epdpi = "0.3"
@@ -54,6 +61,10 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod fast_bus;
+pub mod i2s_parallel;
+pub mod inkplate5v2_power;
+pub mod inkplate5v2_timing;
+pub mod inkplate5v2_bus;
 pub mod shift_reg;
 
 #[cfg(feature = "esp32s3")]

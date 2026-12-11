@@ -2,10 +2,10 @@
 
 use core::marker::PhantomData;
 
-use crate::error::ValidationError;
+use crate::error::{RefreshError, ValidationError};
 use crate::graphics::{EpdFrameBuffer, Rect};
 use crate::traits::{DriveCode, EpdPanel, EpdParallelBus};
-use crate::waveform::{CLEAR_PASSES, M5Pass, RefreshMode, WaveformEngine};
+use crate::waveform::{GrayPass, M5Pass, RefreshMode, WaveformEngine};
 
 /// Builds an [`EpdDisplay`].
 #[derive(Debug)]
@@ -66,7 +66,9 @@ impl<PANEL: EpdPanel> EpdDisplayBuilder<PANEL> {
             bus,
             prev_buffer,
             scanline,
-            vcom_mv: self.vcom_mv.or(PANEL::VCOM_MV).unwrap_or(-2000),
+            // Never manufacture a default VCOM for an unknown panel.
+            // ED052TC4 is factory calibrated; no fixed VCOM is provided.
+            vcom_mv: self.vcom_mv.or(PANEL::VCOM_MV),
             _panel: PhantomData,
         })
     }
@@ -77,13 +79,15 @@ pub struct EpdDisplay<'a, BUS, PANEL> {
     bus: BUS,
     prev_buffer: &'a mut [u8],
     scanline: &'a mut [u8],
-    vcom_mv: i16,
+    vcom_mv: Option<i16>,
     _panel: PhantomData<PANEL>,
 }
 
 impl<BUS, PANEL> EpdDisplay<'_, BUS, PANEL> {
-    /// VCOM target in millivolts the display was built with.
-    pub fn vcom_mv(&self) -> i16 {
+    /// Optional VCOM target in millivolts. `None` means the panel/PMIC
+    /// must supply its factory-calibrated value; do not invent a default.
+    /// This merely reports configuration and never programs PMIC EEPROM.
+    pub fn vcom_mv(&self) -> Option<i16> {
         self.vcom_mv
     }
 
@@ -99,36 +103,58 @@ impl<BUS, PANEL> EpdDisplay<'_, BUS, PANEL> {
     async(not(feature = "blocking"), keep_self)
 )]
 impl<BUS: EpdParallelBus, PANEL: EpdPanel> EpdDisplay<'_, BUS, PANEL> {
+    /// An unsuccessful power-on can have partially asserted rails. Request
+    /// shutdown even when the bus reports failure while switching on.
+    /// Keep the original failure; an attempted shutdown is best effort.
+    async fn begin_update(&mut self) -> Result<(), BUS::Error> {
+        match self.bus.set_power(true).await {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let _ = self.bus.set_power(false).await;
+                Err(error)
+            }
+        }
+    }
+
+    fn validate_refresh_mode(mode: RefreshMode) -> Result<(), RefreshError<BUS::Error>> {
+        if !mode.supported_for::<PANEL>() {
+            return Err(RefreshError::UnsupportedMode(mode));
+        }
+        Ok(())
+    }
+
     /// Drives every pixel with `code` for `passes` passes.
     async fn drive_uniform(&mut self, code: DriveCode, passes: usize) -> Result<(), BUS::Error> {
         WaveformEngine::uniform_scanline::<PANEL>(code, self.scanline);
         let line = &self.scanline[..PANEL::SCANLINE_BYTES];
         for _ in 0..passes {
-            self.bus.start_frame().await?;
-            for _ in 0..PANEL::HEIGHT {
-                self.bus.write_scanline(line).await?;
-                self.bus.next_row().await?;
-            }
-            self.bus.end_frame().await?;
+            self.bus.write_repeated_frame(line, PANEL::HEIGHT as usize).await?;
         }
         Ok(())
     }
 
-    /// Flashes black then white, leaving the panel white.
+    /// Runs the cleaning sequence configured for this panel.
+    async fn drive_clear_sequence(&mut self) -> Result<(), BUS::Error> {
+        for &(code, passes) in PANEL::CLEAR_SEQUENCE {
+            self.drive_uniform(code, passes).await?;
+        }
+        Ok(())
+    }
+
+    /// Cleans the glass and sends one final panel-specific idle frame.
     async fn clear_cycle(&mut self) -> Result<(), BUS::Error> {
-        self.drive_uniform(DriveCode::Darken, CLEAR_PASSES).await?;
-        self.drive_uniform(DriveCode::Lighten, CLEAR_PASSES).await?;
-        // Neutral pass puts the drivers into their discharge state.
-        self.drive_uniform(DriveCode::Hold, 1).await
+        self.drive_clear_sequence().await?;
+        self.drive_uniform(PANEL::POST_REFRESH_CODE, 1).await
     }
 
     /// Flashes the panel to a clean white and resets the record of what it shows.
-    pub async fn clear(&mut self) -> Result<(), BUS::Error> {
-        self.bus.set_power(true).await?;
+    pub async fn clear(&mut self) -> Result<(), RefreshError<BUS::Error>> {
+        Self::validate_refresh_mode(RefreshMode::Clear)?;
+        self.begin_update().await.map_err(RefreshError::Bus)?;
         let result = self.clear_cycle().await;
         let off = self.bus.set_power(false).await;
-        result?;
-        off?;
+        result.map_err(RefreshError::Bus)?;
+        off.map_err(RefreshError::Bus)?;
         self.prev_buffer[..PANEL::FB_BYTES].fill(0xff);
         Ok(())
     }
@@ -138,8 +164,10 @@ impl<BUS: EpdParallelBus, PANEL: EpdPanel> EpdDisplay<'_, BUS, PANEL> {
         &mut self,
         fb: &EpdFrameBuffer<'_, PANEL>,
         mode: RefreshMode,
-    ) -> Result<(), BUS::Error> {
-        self.refresh_window(fb, mode, Rect::full::<PANEL>()).await
+    ) -> Result<(), RefreshError<BUS::Error>> {
+        Self::validate_refresh_mode(mode)?;
+        self.refresh_window(fb, mode, Rect::full::<PANEL>())
+            .await.map_err(RefreshError::Bus)
     }
 
     /// Like [`refresh`](Self::refresh) but only for the pixels inside `rect`, a [`Rect`] or, with
@@ -167,14 +195,15 @@ impl<BUS: EpdParallelBus, PANEL: EpdPanel> EpdDisplay<'_, BUS, PANEL> {
         fb: &EpdFrameBuffer<'_, PANEL>,
         mode: RefreshMode,
         rect: impl Into<Rect>,
-    ) -> Result<(), BUS::Error> {
+    ) -> Result<(), RefreshError<BUS::Error>> {
+        Self::validate_refresh_mode(mode)?;
         if matches!(mode, RefreshMode::Quality16 | RefreshMode::Clear) {
             return self.refresh(fb, mode).await;
         }
         let Some(window) = rect.into().aligned::<PANEL>() else {
             return Ok(());
         };
-        self.refresh_window(fb, mode, window).await
+        self.refresh_window(fb, mode, window).await.map_err(RefreshError::Bus)
     }
 
     /// Refreshes only the area of `fb` written since the last call, like M5GFX's `display()`
@@ -188,7 +217,8 @@ impl<BUS: EpdParallelBus, PANEL: EpdPanel> EpdDisplay<'_, BUS, PANEL> {
         &mut self,
         fb: &mut EpdFrameBuffer<'_, PANEL>,
         mode: RefreshMode,
-    ) -> Result<(), BUS::Error> {
+    ) -> Result<(), RefreshError<BUS::Error>> {
+        Self::validate_refresh_mode(mode)?;
         let Some(area) = fb.dirty() else {
             return Ok(());
         };
@@ -203,7 +233,7 @@ impl<BUS: EpdParallelBus, PANEL: EpdPanel> EpdDisplay<'_, BUS, PANEL> {
         mode: RefreshMode,
         window: Rect,
     ) -> Result<(), BUS::Error> {
-        self.bus.set_power(true).await?;
+        self.begin_update().await?;
         let result = self.run_refresh(fb, mode, window).await;
         let off = self.bus.set_power(false).await;
         result?;
@@ -239,8 +269,7 @@ impl<BUS: EpdParallelBus, PANEL: EpdPanel> EpdDisplay<'_, BUS, PANEL> {
             return self.clear_cycle().await;
         }
         if mode == RefreshMode::Quality16 {
-            self.drive_uniform(DriveCode::Darken, CLEAR_PASSES).await?;
-            self.drive_uniform(DriveCode::Lighten, CLEAR_PASSES).await?;
+            self.drive_clear_sequence().await?;
         }
         let stride = PANEL::FB_STRIDE_BYTES;
         let rows = window.y as usize..(window.y + window.h) as usize;
@@ -253,6 +282,18 @@ impl<BUS: EpdParallelBus, PANEL: EpdPanel> EpdDisplay<'_, BUS, PANEL> {
                 RefreshMode::M5Text | RefreshMode::M5Fast | RefreshMode::M5Fastest
             )
             .then(|| M5Pass::new::<PANEL>(mode, pass));
+            let gray = match mode {
+                RefreshMode::Quality16 => Some(GrayPass::new(
+                    PANEL::WAVEFORM_LUT, PANEL::PASSES, pass,
+                )),
+                RefreshMode::M5Quality if pass < PANEL::ERASER_PASSES => Some(GrayPass::new(
+                    PANEL::ERASER_LUT, PANEL::ERASER_PASSES, pass,
+                )),
+                RefreshMode::M5Quality => Some(GrayPass::new(
+                    PANEL::QUALITY_LUT, PANEL::QUALITY_PASSES, pass - PANEL::ERASER_PASSES,
+                )),
+                _ => None,
+            };
             self.bus.start_frame().await?;
             for row in 0..PANEL::HEIGHT as usize {
                 if !rows.contains(&row) {
@@ -273,27 +314,23 @@ impl<BUS: EpdParallelBus, PANEL: EpdPanel> EpdDisplay<'_, BUS, PANEL> {
                         self.scanline,
                     ),
                     RefreshMode::M5Quality if pass < PANEL::ERASER_PASSES => {
-                        WaveformEngine::lut_scanline::<PANEL>(
-                            &self.prev_buffer[range],
-                            PANEL::ERASER_LUT,
-                            PANEL::ERASER_PASSES,
-                            pass,
-                            self.scanline,
-                        );
+                        if let Some(gray) = &gray {
+                            gray.scanline::<PANEL>(&self.prev_buffer[range], self.scanline);
+                        }
                     }
-                    RefreshMode::M5Quality => WaveformEngine::lut_scanline::<PANEL>(
-                        next,
-                        PANEL::QUALITY_LUT,
-                        PANEL::QUALITY_PASSES,
-                        pass - PANEL::ERASER_PASSES,
-                        self.scanline,
-                    ),
+                    RefreshMode::M5Quality | RefreshMode::Quality16 => {
+                        if let Some(gray) = &gray {
+                            gray.scanline::<PANEL>(next, self.scanline);
+                        }
+                    }
                     RefreshMode::M5Text | RefreshMode::M5Fast | RefreshMode::M5Fastest => {
                         if let Some(m5) = &m5 {
                             m5.scanline::<PANEL>(&self.prev_buffer[range], next, self.scanline);
                         }
                     }
-                    _ => WaveformEngine::gray_scanline::<PANEL>(next, pass, self.scanline),
+                    RefreshMode::Clear => {
+                        WaveformEngine::uniform_scanline::<PANEL>(DriveCode::Hold, self.scanline);
+                    }
                 }
                 if !whole_width {
                     WaveformEngine::mask_scanline::<PANEL>(
@@ -309,7 +346,7 @@ impl<BUS: EpdParallelBus, PANEL: EpdPanel> EpdDisplay<'_, BUS, PANEL> {
             }
             self.bus.end_frame().await?;
         }
-        self.drive_uniform(DriveCode::Hold, 1).await
+        self.drive_uniform(PANEL::POST_REFRESH_CODE, 1).await
     }
 }
 

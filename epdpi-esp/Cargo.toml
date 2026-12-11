@@ -3,16 +3,16 @@ name = "epdpi-esp"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
-description = "ESP32 parallel buses for the epdpi e-paper driver: LCD_CAM with DMA, register-level GPIO and a shift register bus (ESP32-S3, tested on M5Stack PaperDIY and LilyGo T5 4.7 S3)"
+description = "Raw-parallel e-paper transports for classic ESP32 I2S DMA and ESP32-S3 LCD_CAM DMA"
 license.workspace = true
 repository.workspace = true
 documentation = "https://docs.rs/epdpi-esp"
 readme = "README.md"
 homepage.workspace = true
-keywords = ["epd", "epaper", "esp32s3", "esp-hal", "embedded-hal"]
+keywords = ["epd", "epaper", "esp32", "esp-hal", "embedded-hal"]
 categories = ["embedded", "no-std", "hardware-support"]
-# esp-hal 1.1 needs Rust 1.88.
-rust-version = "1.88"
+# The pinned esp-hal revision requires Rust 1.95.
+rust-version = "1.95"
 exclude = ["**/.DS_Store"]
 
 [dependencies]
@@ -22,7 +22,7 @@ epdpi = { version = "0.3.0", path = "../epdpi", default-features = false }
 embedded-hal = "1.0.0"
 embedded-hal-async = "1.0.0"
 maybe-async-cfg = "0.2"
-esp-hal = { version = "~1.1.0", optional = true, features = ["unstable"] }
+esp-hal = { git = "https://github.com/esp-rs/esp-hal.git", rev = "7d89defe15b838fd0171f168c84c5d684748b65a", optional = true, features = ["unstable"] }
 defmt = { version = "1.0", optional = true }
 
 [dev-dependencies]
@@ -33,11 +33,24 @@ default = ["blocking"]
 # Blocking `embedded-hal` API, forwarded to `epdpi`. Turn off with `default-features = false`
 # for the async API.
 blocking = ["epdpi/blocking"]
+# Explicitly opt in to the blocking, non-scanning board power diagnostic.
+inkplate-bias-diagnostic = ["blocking"]
+inkplate-row-diagnostic = ["blocking"]
+# Validated direct BCK/EOF/auto-stop transport, also usable for logic-only probes.
+inkplate-scan = ["inkplate-row-diagnostic"]
+# Powered scanning additionally requires explicit with_full_refresh() authorization.
+inkplate-full-refresh = ["inkplate-scan", "inkplate-bias-diagnostic"]
+# Optional detailed row timings; frame summaries and safety deadlines stay active.
+inkplate-row-profile = ["inkplate-full-refresh"]
+# Compatibility name for the previously tested feature.
+inkplate-direct-full-refresh = ["inkplate-full-refresh"]
 defmt = ["dep:defmt", "epdpi/defmt"]
-# The ESP32-S3, the only chip so far. Pulls in `esp-hal` and enables `lcd_bus` and `shift_reg_bus`.
+# Classic ESP32 I2S1 8-bit parallel DMA transmitter.
+esp32 = ["dep:esp-hal", "esp-hal/esp32"]
+# ESP32-S3 LCD_CAM DMA buses.
 esp32s3 = ["dep:esp-hal", "esp-hal/esp32s3"]
 
-# docs.rs builds the default features on its Linux host. `esp32s3` needs the Xtensa target, so
+# docs.rs builds the default features on its Linux host. Chip features need Xtensa targets, so
 # `lcd_bus` and `shift_reg_bus` are prose-only pages there (see `docs/`). Never `all-features` here.
 [package.metadata.docs.rs]
 rustdoc-args = ["--cfg", "docsrs"]

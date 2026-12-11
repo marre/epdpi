@@ -1,0 +1,150 @@
+//! Classic ESP32 8-bit parallel data transmitter using I2S1 DMA.
+//!
+//! The ESP32-S3 uses LCD_CAM, but the original ESP32 has an I2S1 parallel
+//! transmitter. With `esp-hal` 1.1 its `I2sParallel` driver can send 8-bit
+//! parallel bytes and a clock using DMA.
+//!
+//! The hardware moves four consecutive DMA bytes in the order [2, 3, 0, 1].
+//! [`pack_i2s1_scanline`] compensates for this before DMA so the panel sees
+//! bytes in their original order. The packing helper has no chip dependency
+//! and is tested on the host with and without the blocking feature.
+//!
+//! On a classic ESP32 `I2sParallel::new` must be configured with I2S1,
+//! `DMA_I2S1`, `TxEightBits`, the desired clock frequency, and a clock pin.
+//! This crate does not own those pins; the caller creates the HAL peripheral.
+//! For example, the Soldered Inkplate 5V2 board wiring is:
+//!
+//! | Signal | GPIO |
+//! |---|---:|
+//! | CL (I2S clock) | 0 |
+//! | D0..D7 | 4, 5, 18, 19, 23, 25, 26, 27 |
+//!
+//! The board's SPH, CKV, LE, SPV, OE, PMIC, expander and power-good checks
+//! are **not** handled here. These must be added in a board-specific
+//! `EpdParallelBus` implementation, with the manufacturer's power sequence
+//! and timing. Do not attach the panel or power up its voltage rails until
+//! that support has been verified.
+//!
+//! ESP HAL documentation:
+//! <https://docs.espressif.com/projects/rust/esp-hal/1.1.0/esp32/esp_hal/i2s/parallel/index.html>
+
+/// Invalid scanline for the classic ESP32 I2S1 DMA packing format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PackError {
+    /// DMA must not be started on a zero-length transfer.
+    Empty,
+    /// A scanline must be padded to whole four-byte DMA words.
+    NotWordAligned,
+    /// The supplied DMA buffer cannot fit the line.
+    TooLong,
+    /// This board requires exactly 320 pixel bytes and 16 trailing clocks.
+    WrongInkplateScanlineLength,
+}
+
+/// Convert logical on-wire scanline bytes into classic ESP32 I2S1 DMA order.
+///
+/// The peripheral emits every 4-byte DMA word in the order [2, 3, 0, 1].
+/// Swapping the two 16-bit halves here compensates for that behavior.
+/// The returned byte count must be used to set the DMA transfer length.
+/// Bytes after the returned length in `output` are left unchanged.
+pub fn pack_i2s1_scanline(input: &[u8], output: &mut [u8]) -> Result<usize, PackError> {
+    if input.is_empty() {
+        return Err(PackError::Empty);
+    }
+    if !input.len().is_multiple_of(4) {
+        return Err(PackError::NotWordAligned);
+    }
+    if input.len() > output.len() {
+        return Err(PackError::TooLong);
+    }
+    let (src_words, _) = input.as_chunks::<4>();
+    let (dst_words, _) = output[..input.len()].as_chunks_mut::<4>();
+    for (src, dst) in src_words.iter().zip(dst_words) {
+        dst.copy_from_slice(&[src[2], src[3], src[0], src[1]]);
+    }
+    Ok(input.len())
+}
+
+
+/// Pixels encoded in one byte of the ED052TC4 scanline use four 2-bit codes.
+/// The Soldered driver reads its framebuffer from right to left, including
+/// within each pixel pair. This flips their order without changing the code.
+const fn reverse_drive_codes(value: u8) -> u8 {
+    ((value & 0x03) << 6)
+        | ((value & 0x0c) << 2)
+        | ((value & 0x30) >> 2)
+        | ((value & 0xc0) >> 6)
+}
+
+/// Convert an ED052TC4 *logical* left-to-right scanline to Soldered's
+/// Inkplate 5 Gen 2 I2S1 DMA byte layout.
+///
+/// Exactly 320 drive-code bytes encode 1280 pixels; 16 trailing bytes clock
+/// through the row without representing pixels. Soldered's `display3b()`
+/// reads pixel data backwards, swaps the pixels within each pair through
+/// `GLUT`, and stores each four-byte DMA group at offsets 2,3,0,1.
+/// This helper reproduces that layout from the core crate's forward scanline.
+/// It does **not** change the reusable `pack_i2s1_scanline` format.
+///
+/// The resulting DMA layout is covered by an independently transcribed
+/// Soldered reference algorithm in host tests. Physical I2S FIFO/clock
+/// behavior (including `tx_right_first`) still requires a logic analyzer.
+pub fn pack_inkplate5v2_scanline(
+    logical: &[u8],
+    dma: &mut [u8],
+) -> Result<usize, PackError> {
+    const PIXEL_BYTES: usize = 320;
+    const ROW_BYTES: usize = 336;
+    if logical.len() != ROW_BYTES {
+        return Err(PackError::WrongInkplateScanlineLength);
+    }
+    if dma.len() < ROW_BYTES {
+        return Err(PackError::TooLong);
+    }
+
+    let (src, _) = logical[..PIXEL_BYTES].as_chunks::<4>();
+    let (dst, _) = dma[..PIXEL_BYTES].as_chunks_mut::<4>();
+    for (src, dst) in src.iter().rev().zip(dst) {
+        // Reverse the pixel codes and compensate for the I2S word order.
+        *dst = [
+            DRIVE_REVERSE[usize::from(src[1])],
+            DRIVE_REVERSE[usize::from(src[0])],
+            DRIVE_REVERSE[usize::from(src[3])],
+            DRIVE_REVERSE[usize::from(src[2])],
+        ];
+    }
+    // Preserve the generic I2S ordering for the trailing clock bytes.
+    pack_i2s1_scanline(
+        &logical[PIXEL_BYTES..ROW_BYTES],
+        &mut dma[PIXEL_BYTES..ROW_BYTES],
+    )?;
+    Ok(ROW_BYTES)
+}
+
+// Generate the table from the existing scalar definition, rather than
+// maintaining a second literal mapping.
+const fn drive_reverse_table() -> [u8; 256] {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < table.len() {
+        table[i] = reverse_drive_codes(i as u8);
+        i += 1;
+    }
+    table
+}
+
+static DRIVE_REVERSE: [u8; 256] = drive_reverse_table();
+
+#[cfg(feature = "esp32")]
+mod hardware;
+#[cfg(feature = "esp32")]
+pub use hardware::{Esp32I2sTx, I2sTxError};
+
+#[cfg(all(feature = "esp32", feature = "inkplate-scan"))]
+pub(crate) mod reference_row;
+
+// Bias-only and scanning diagnostics are separate modes. Full refresh
+// deliberately includes the shared bias preparation and shutdown code.
+#[cfg(all(feature = "inkplate-scan", feature = "inkplate-bias-diagnostic", not(feature = "inkplate-full-refresh")))]
+compile_error!("Select the logic-only scan or bias diagnostic, or inkplate-full-refresh.");

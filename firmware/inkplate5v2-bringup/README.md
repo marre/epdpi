@@ -82,6 +82,37 @@ them as exact physical timing. Uniform frames using the accelerated
 transport are excluded from the individual row counters; a transport
 that falls back to individual writes will include those rows.
 
+### Individual row profiling baseline
+
+The operator reported a successful native chart refresh on `e2d08e9`
+with verified shutdown. Total refresh was 3450986 us; uniform frames
+1501693 us (49); image frames 1016286 us (9).
+
+| Individual row phase (6480 rows) | Total (us) |
+| --- | ---: |
+| Preparation (framebuffer access, encoding, driver overhead) | 519235 |
+| DMA staging | 164391 |
+| Prepared transport | 167427 |
+| Latch | 62290 |
+
+The new optional SRAM staging experiment uses the same encoder and
+waveform with a caller-owned 640-byte scratch row. Build the two
+variants at the same revision and compare native chart timings and
+optical quality:
+
+```sh
+bash build-prepared-row-check.sh library-refresh
+espflash flash --monitor target/inkplate5v2-library-christmas.elf
+# ARM DIRECT LIBRARY NATIVE; save the log and close the monitor.
+bash build-prepared-row-check.sh sram-row-staging
+espflash flash --monitor target/inkplate5v2-sram-row-staging.elf
+# ARM DIRECT LIBRARY NATIVE; save the log.
+```
+
+The standard build remains the default. The experiment is not yet
+hardware validated. Keep the release optimization settings identical
+for this comparison.
+
 ## Build and run
 
 Before flashing, follow the [backup and ROM recovery procedure](../../docs/inkplate5v2-recovery.md).

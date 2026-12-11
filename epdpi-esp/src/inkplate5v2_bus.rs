@@ -400,6 +400,14 @@ pub struct FullRefreshTiming {
     pub min_frame_us: u64,
     /// Longest completed frame, in microseconds.
     pub max_frame_us: u64,
+    /// Time spent preparing the logic supply and routing the panel pins.
+    pub logic_prepare_us: u64,
+    /// Time spent preparing the bias readiness check and ramping the rails.
+    pub bias_prepare_us: u64,
+    /// Time from the normal power-off request through verified shutdown.
+    pub shutdown_us: u64,
+    /// Sum of completed frame durations, excluding work between frames.
+    pub frame_total_us: u64,
     scan_start_us: u64,
     frame_start_us: u64,
 }
@@ -756,9 +764,13 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
 
     #[cfg(feature = "inkplate-full-refresh")]
     async fn prepare_powered_refresh(&mut self) -> Inkplate5v2Result<I2C::Error, P::Error, TX::Error> {
+        let start = self.power.now_us();
         self.prepare_logic_row_diagnostic().await?;
+        let logic_ready = self.power.now_us();
+        self.full_refresh_timing.logic_prepare_us = logic_ready.saturating_sub(start);
         self.power.prepare_bias_power_good().await.map_err(Inkplate5v2BusError::Power)?;
         self.power.ramp_after_logic(true).await.map_err(Inkplate5v2BusError::Power)?;
+        self.full_refresh_timing.bias_prepare_us = self.power.now_us().saturating_sub(logic_ready);
         Ok(())
     }
 
@@ -1075,6 +1087,13 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
         if self.power.state() == PowerState::Uninitialized {
             return if self.faulted { Err(Inkplate5v2BusError::Faulted) } else { Ok(()) };
         }
+        #[cfg(feature = "inkplate-full-refresh")]
+        if self.scan_deadline_us.is_some() {
+            let start = self.power.now_us();
+            let result = self.shutdown(false).await;
+            self.full_refresh_timing.shutdown_us = self.power.now_us().saturating_sub(start);
+            return result;
+        }
         self.shutdown(false).await
     }
 
@@ -1205,6 +1224,7 @@ impl<TX: Inkplate5v2Dma, I2C: I2c, DELAY: PowerDelay, P: Inkplate5v2ControlPin>
             };
             timing.max_frame_us = timing.max_frame_us.max(frame_us);
             timing.scan_us = now.saturating_sub(timing.scan_start_us);
+            timing.frame_total_us = timing.frame_total_us.saturating_add(frame_us);
             timing.frames += 1;
         }
         result

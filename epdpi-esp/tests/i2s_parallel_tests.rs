@@ -83,3 +83,48 @@ fn fused_gray_encoder_matches_logical_encoder_and_vendor_packing() {
         }
     }
 }
+
+#[test]
+fn standalone_inkplate_packers_match_existing_layout_and_validation() {
+    use epdpi_esp::i2s_parallel::{
+        pack_inkplate5v2_bitwise, pack_inkplate5v2_lookup, pack_inkplate5v2_scanline,
+    };
+
+    let variants = [
+        pack_inkplate5v2_lookup as fn(&[u8], &mut [u8]) -> Result<usize, PackError>,
+        pack_inkplate5v2_bitwise,
+    ];
+    // Every byte value at every position, with distinct adjacent bytes and
+    // nonzero padding. Also exercise an intentionally unaligned slice and
+    // ensure bytes after the transfer length are not overwritten.
+    let mut input = [0u8; 337];
+    let logical = &mut input[1..];
+    for seed in 0..=255usize {
+        for (i, byte) in logical.iter_mut().enumerate() {
+            *byte = (seed + i * 73) as u8;
+        }
+        let mut reference = [0x5a; 341];
+        assert_eq!(pack_inkplate5v2_scanline(logical, &mut reference[1..]), Ok(336));
+        for pack in variants {
+            let mut actual = [0x5a; 341];
+            assert_eq!(pack(logical, &mut actual[1..]), Ok(336));
+            assert_eq!(actual, reference, "seed {seed}");
+            assert_eq!(actual[0], 0x5a);
+            assert_eq!(&actual[337..], &[0x5a; 4]);
+        }
+    }
+
+    for pack in variants {
+        for length in [0, 319, 320, 335, 337] {
+            let mut output = [0xa5; 336];
+            assert_eq!(
+                pack(&[0; 337][..length], &mut output),
+                Err(PackError::WrongInkplateScanlineLength),
+            );
+            assert_eq!(output, [0xa5; 336]);
+        }
+        let mut short = [0xa5; 335];
+        assert_eq!(pack(&[0; 336], &mut short), Err(PackError::TooLong));
+        assert_eq!(short, [0xa5; 335]);
+    }
+}

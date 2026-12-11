@@ -372,6 +372,40 @@ switching between logical and packed rows. Verify exact DMA bytes,
 native/inverse optical quality and timing before enabling by default.
 No live-path changes or powered test are implied by this benchmark.
 
+### Standalone DMA packer experiment
+
+Prefer a localized packer optimization over adding an accelerated
+framebuffer-to-DMA bus API unless the additional measured saving
+justifies the abstraction change. The fused candidate remains a
+benchmark control, not a planned default path. Retain the combined
+generic encoder and defer uniform-frame transport changes.
+
+The CPU-only encoder benchmark compares four complete row-conversion
+paths in the same run:
+
+- Existing generic encoder and scalar packer.
+- Existing generic encoder and a 256-byte compile-time reversal LUT,
+  with four-byte groups traversed in reverse order.
+- Existing generic encoder and a portable four-byte bitwise transform
+  using explicit little-endian byte conversion.
+- Fused grayscale/DMA-layout candidate.
+
+The two standalone candidates share length checks, reverse group
+iteration and padding handling. Host tests compare every byte value
+at every position against the current packer, with nonzero padding,
+unaligned slices, length errors and output sentinels. The firmware
+also verifies all DMA output bytes over nine waveform phases before
+timing three trials. No live packing implementation, row cache,
+DMA configuration, power sequencing or waveform has changed.
+
+Build and run the existing `encoder-bench` mode after a verified
+panel shutdown. Record the three DMA layout trial lines. The lookup
+and bitwise timings include generic encoding, just like the original
+two-stage timing. Neither needs per-phase table initialization
+beyond the generic encoder. The benchmark excludes the identical-row
+cache, so representative live-image testing and separate cache
+evaluation remain necessary.
+
 ## Build and run
 
 Before flashing, follow the [backup and ROM recovery procedure](../../docs/inkplate5v2-recovery.md).

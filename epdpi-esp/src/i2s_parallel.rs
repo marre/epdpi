@@ -123,6 +123,75 @@ pub fn pack_inkplate5v2_scanline(
     Ok(ROW_BYTES)
 }
 
+// Generate the table from the existing scalar definition, rather than
+// maintaining a second literal mapping.
+const fn drive_reverse_table() -> [u8; 256] {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < table.len() {
+        table[i] = reverse_drive_codes(i as u8);
+        i += 1;
+    }
+    table
+}
+
+static DRIVE_REVERSE: [u8; 256] = drive_reverse_table();
+
+/// Experimental standalone Inkplate packer using a reversal lookup table.
+/// Same input, output, validation and padding contract as the normal packer.
+/// No dependency on framebuffer or waveform encoding.
+#[doc(hidden)]
+pub fn pack_inkplate5v2_lookup(logical: &[u8], dma: &mut [u8]) -> Result<usize, PackError> {
+    pack_inkplate5v2_words(logical, dma, |src| {
+        [
+            DRIVE_REVERSE[usize::from(src[1])],
+            DRIVE_REVERSE[usize::from(src[0])],
+            DRIVE_REVERSE[usize::from(src[3])],
+            DRIVE_REVERSE[usize::from(src[2])],
+        ]
+    })
+}
+
+/// Experimental standalone Inkplate packer using four-byte bit operations.
+/// Explicit byte conversion is portable and makes no alignment assumption.
+#[doc(hidden)]
+pub fn pack_inkplate5v2_bitwise(logical: &[u8], dma: &mut [u8]) -> Result<usize, PackError> {
+    pack_inkplate5v2_words(logical, dma, |src| {
+        let word = u32::from_le_bytes(*src);
+        // Reverse four 2-bit drive codes in each byte, then swap adjacent
+        // bytes to obtain the I2S word's [1, 0, 3, 2] source ordering.
+        let word = ((word & 0x3333_3333) << 2) | ((word & 0xcccc_cccc) >> 2);
+        let word = ((word & 0x0f0f_0f0f) << 4) | ((word & 0xf0f0_f0f0) >> 4);
+        let word = ((word & 0x00ff_00ff) << 8) | ((word & 0xff00_ff00) >> 8);
+        word.to_le_bytes()
+    })
+}
+
+fn pack_inkplate5v2_words(
+    logical: &[u8],
+    dma: &mut [u8],
+    transform: impl Fn(&[u8; 4]) -> [u8; 4],
+) -> Result<usize, PackError> {
+    const PIXEL_BYTES: usize = 320;
+    const ROW_BYTES: usize = 336;
+    if logical.len() != ROW_BYTES {
+        return Err(PackError::WrongInkplateScanlineLength);
+    }
+    if dma.len() < ROW_BYTES {
+        return Err(PackError::TooLong);
+    }
+    let (src, _) = logical[..PIXEL_BYTES].as_chunks::<4>();
+    let (dst, _) = dma[..PIXEL_BYTES].as_chunks_mut::<4>();
+    for (src, dst) in src.iter().rev().zip(dst) {
+        *dst = transform(src);
+    }
+    pack_i2s1_scanline(
+        &logical[PIXEL_BYTES..ROW_BYTES],
+        &mut dma[PIXEL_BYTES..ROW_BYTES],
+    )?;
+    Ok(ROW_BYTES)
+}
+
 /// Precomputed ED052TC4 grayscale encoder for the Inkplate I2S1 DMA layout.
 ///
 /// Combines the logical Gray4 waveform conversion and board-specific packing.

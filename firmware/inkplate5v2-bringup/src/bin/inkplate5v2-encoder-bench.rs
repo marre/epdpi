@@ -5,7 +5,10 @@
 use core::hint::black_box;
 
 use epdpi::{Ed052tc4 as P, EpdPanel, waveform::GrayPass};
-use epdpi_esp::i2s_parallel::{InkplateGrayDmaPass, pack_inkplate5v2_scanline};
+use epdpi_esp::i2s_parallel::{
+    InkplateGrayDmaPass, PackError, pack_inkplate5v2_bitwise, pack_inkplate5v2_lookup,
+    pack_inkplate5v2_scanline,
+};
 use esp_backtrace as _;
 use esp_hal::{
     clock::CpuClock, main, psram::Psram,
@@ -121,10 +124,15 @@ fn time_rows(fb: &[u8], mut encode: impl FnMut(&[u8], &mut [u8; LINE])) -> u64 {
     start.elapsed().as_micros()
 }
 
-fn two_stage(gray: &GrayPass, row: &[u8], out: &mut [u8; LINE]) {
+fn two_stage(
+    gray: &GrayPass,
+    row: &[u8],
+    out: &mut [u8; LINE],
+    pack: impl FnOnce(&[u8], &mut [u8]) -> Result<usize, PackError>,
+) {
     let mut logical = [0; LINE];
     gray.scanline::<P>(row, &mut logical);
-    assert_eq!(pack_inkplate5v2_scanline(&logical, out), Ok(LINE));
+    assert_eq!(pack(&logical, out), Ok(LINE));
 }
 
 fn fused_stage(fused: &InkplateGrayDmaPass, row: &[u8], out: &mut [u8; LINE]) {
@@ -237,18 +245,25 @@ fn main() -> ! {
         for (y, row) in fb.chunks_exact(STRIDE).enumerate() {
             let mut reference = [0xa5; LINE];
             let mut candidate = [0x5a; LINE];
-            two_stage(&gray, row, &mut reference);
-            fused_stage(&fused, row, &mut candidate);
-            if candidate != reference {
-                watchdog.disable();
-                println!("FAIL: fused DMA layout, phase={pass}, row={y}");
-                halt();
+            two_stage(&gray, row, &mut reference, pack_inkplate5v2_scanline);
+            for (index, name) in ["lookup", "bitwise", "fused"].iter().enumerate() {
+                candidate.fill(0x5a);
+                match index {
+                    0 => two_stage(&gray, row, &mut candidate, pack_inkplate5v2_lookup),
+                    1 => two_stage(&gray, row, &mut candidate, pack_inkplate5v2_bitwise),
+                    _ => fused_stage(&fused, row, &mut candidate),
+                }
+                if candidate != reference {
+                    watchdog.disable();
+                    println!("FAIL: {name} DMA layout, phase={pass}, row={y}");
+                    halt();
+                }
             }
         }
     }
-    println!("PASS: fused DMA layout matches production encoding plus packing.");
+    println!("PASS: lookup, bitwise and fused DMA layouts match production encoding plus packing.");
     for trial in 0..TRIALS {
-        let mut totals = [0u64; 2];
+        let mut totals = [0u64; 4];
         let mut setup = [0u64; 2];
         for pass in 0..P::PASSES {
             watchdog.feed();
@@ -260,16 +275,18 @@ fn main() -> ! {
             let fused = InkplateGrayDmaPass::new(pass);
             black_box(&fused);
             setup[1] += start.elapsed().as_micros();
-            for offset in 0..2 {
-                let index = (trial + pass + offset) % 2;
+            for offset in 0..4 {
+                let index = (trial + pass + offset) % 4;
                 totals[index] += match index {
-                    0 => time_rows(fb, |r, o| two_stage(&gray, r, o)),
+                    0 => time_rows(fb, |r, o| two_stage(&gray, r, o, pack_inkplate5v2_scanline)),
+                    1 => time_rows(fb, |r, o| two_stage(&gray, r, o, pack_inkplate5v2_lookup)),
+                    2 => time_rows(fb, |r, o| two_stage(&gray, r, o, pack_inkplate5v2_bitwise)),
                     _ => time_rows(fb, |r, o| fused_stage(&fused, r, o)),
                 };
             }
         }
-        println!("DMA layout trial {}: two-stage={} us; fused={} us; setup two-stage={} us; setup fused={} us.",
-            trial + 1, totals[0], totals[1], setup[0], setup[1]);
+        println!("DMA layout trial {}: two-stage={} us; lookup={} us; bitwise={} us; fused={} us; setup two-stage={} us; setup fused={} us.",
+            trial + 1, totals[0], totals[1], totals[2], totals[3], setup[0], setup[1]);
     }
     watchdog.disable();
     println!("PASS: encoder benchmark complete; no panel power requested.");

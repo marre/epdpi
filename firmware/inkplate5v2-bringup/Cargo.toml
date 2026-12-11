@@ -31,6 +31,8 @@ dma-check = []
 encoder-bench = ["dep:epdpi"]
 board-row-check = ["epdpi-esp/inkplate-row-diagnostic"]
 clock-probe = ["board-row-check", "epdpi-esp/inkplate-scan"]
+# Temporary Fast-mode experiment: the existing logic-only probe, never HV.
+clock-probe-fast-i2c = ["clock-probe"]
 # Historical name for the validated full-frame logic-only probe.
 direct-stop-probe = ["clock-probe"]
 low-voltage-prep = []

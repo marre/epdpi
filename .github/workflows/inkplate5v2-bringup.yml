@@ -89,6 +89,9 @@ jobs:
       - name: Build validated logic-only pad-count probe
         working-directory: firmware/inkplate5v2-bringup
         run: bash build-prepared-row-check.sh clock-probe
+      - name: Build logic-only Fast-mode I2C probe
+        working-directory: firmware/inkplate5v2-bringup
+        run: bash build-prepared-row-check.sh clock-probe-fast-i2c
       - name: Test full refresh through EpdDisplay with simulated hardware
         run: cargo +stable test -p epdpi-esp --features inkplate-full-refresh
       - name: Build standard unpatched Inkplate framebuffer example

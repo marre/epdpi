@@ -807,6 +807,88 @@ constraints and isolate changes before testing. If sender time dominates
 the residual gap, profile the existing sender in small samples before
 changing register or GPIO operations. No alternate scanner is needed.
 
+### Measured phase breakdown (5a5dcd5, 2026-12-11)
+
+The operator ran the profiled native chart and its inverse on the same
+bus. Both completed 58 frames (49 uniform and nine image), with 6480
+individual rows and verified shutdown. The inverse also verified the
+framebuffer record. All three CI workflows passed on 5a5dcd5.
+
+| Measurement (us) | Native | Inverse |
+| --- | ---: | ---: |
+| Full refresh | 3295972 | 3292689 |
+| Panel scan | 2366394 | 2366463 |
+| Uniform frames | 1496714 | 1496720 |
+| Rail check | 284227 | 284226 |
+| Vertical start | 74375 | 74372 |
+| Sender | 1126362 | 1126363 |
+| Other | 11750 | 11759 |
+| Image frames | 868373 | 868414 |
+| Shutdown | 715420 | 715417 |
+
+Uniform frames differ by only 6 us. Per frame: 30.545 ms total,
+5.801 ms rail check, 1.518 ms vertical start, 22.987 ms sender and
+0.240 ms other. Excluding rail checks gives 24.745 ms/frame, about
+4.82 ms slower than the historical guarded vendor control. That
+comparison is approximate: the vendor starts its timer after
+descriptor preparation and does not stop/reset the transmitter at the
+frame boundary. The measured safety cost confirms the I2C hypothesis;
+it is not a reason to remove checks. No optical observation was
+supplied with these logs; digital success does not prove optical or
+electrical equivalence.
+
+### Next experiment: Fast-mode I2C, logic-only first
+
+TI TPS65186 datasheet SLVSB04A section 7.6 and NXP PCAL6416A rev 7.1
+table 35 both specify up to 400 kHz and a maximum Fast-mode rise time
+of 300 ns. The V1.1.0 board BOM also lists a PCF85063A RTC, which
+supports 400 kHz. See:
+
+- https://www.ti.com/lit/ds/symlink/tps65186.pdf
+- https://www.nxp.com/docs/en/data-sheet/PCAL6416A.pdf
+- https://www.nxp.com/products/PCF85063A
+- https://github.com/SolderedElectronics/Soldered-Inkplate-5-Gen2-hardware-design
+
+The board revision, assembled pull-ups, capacitance and rise times have
+not been electrically verified. The vendor source calls Wire.begin()
+without specifying a higher rate. Do not treat datasheet device limits
+as board-level validation. Disconnect any external Qwiic peripherals
+before the experiment. No physical timing claim is made.
+
+Increasing I2C speed could save approximately 3.78 ms/frame of nominal
+rail-read wire time plus 0.945 ms/frame for the two SPV read-modify-writes
+(about 274 ms across all 58 frames, before software overhead). It also
+changes vertical timing and inter-frame cadence, so an eventual
+powered comparison must check optical results. No CKV low guards or
+other requested delays may be shortened.
+
+The temporary clock-probe-fast-i2c build selects 400 kHz instead of
+100 kHz in the existing logic-only frame probe. The feature implies
+clock-probe and cannot be combined with the powered modes. The
+standard firmware remains at 100 kHz. The transaction timeout, preflight,
+logic supply checks, pin/DMA control and verified shutdown are unchanged.
+Both variants print the requested I2C frequency. No new scanner,
+power state, register sequence or HAL patch is introduced.
+
+After CI and review pass, from this directory:
+
+```sh
+bash build-prepared-row-check.sh clock-probe-fast-i2c
+espflash flash --monitor target/inkplate5v2-clock-probe-fast-i2c.elf
+```
+
+Check the boot log for 400 kHz and LOGIC SUPPLY ONLY. Arm
+`ARM PROBE FRAME` once. Expect 720/720 rows, zero count mismatches,
+SPH-low 320/320, no bias request and verified shutdown. Record the
+entire log. Stop on any failure, do not arm a powered operation, and
+disconnect power if shutdown is uncertain. This is a feasibility
+check, not a benchmark of the repeated-frame sender or certification
+of I2C signal integrity. If successful, consider a separate controlled
+powered A/B at 400 kHz with the existing profiling firmware and
+identical optical checks. If unsuccessful, retain 100 kHz and
+investigate paired register reads instead. Remove temporary build
+variants when the outcome has been documented.
+
 ## Build and run
 
 Before flashing, follow the [backup and ROM recovery procedure](../../docs/inkplate5v2-recovery.md).
